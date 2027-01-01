@@ -78,7 +78,7 @@ player. It works with a mouse or touch on any screen, and in a headset:
 5. **Recentre** puts the table in front of you again. **Leave headset view** goes back to the screen.
 
 Everyone at an online table can choose their own view: one person in a headset, the others on phones with the normal app.
-Other players' avatars act out their moves (reaching for the stock or pile, leaning in on their turn); they do not follow
+The other players' cards stand in a card holder in front of them, and their avatars act out every draw, discard and meld with the same few movements; they do not follow
 real head or hand movement yet.
 
 To try the headset against `npm run dev` on your Mac: connect the Quest by USB with developer mode on, run

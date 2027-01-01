@@ -96,11 +96,21 @@ try {
   for (const id of [...nines, two]) await clickOn(p3, `card:${id}`);
   await clickOn(p3, 'button:layDown');
   await eventually(() => names(p3), (n) => n.includes('meld:mine:K') && n.includes('meld:mine:9'), 'adding a second meld lays both down');
-  if (iwer) {
+  const holders = () => p3.evaluate(() => (window as any).__canasta3d.holders()[0].cards as number);
+  check((await holders()) === 2, "Anna's 2 cards stand in the holder in front of her");
+  if (!iwer) {
+    await clickOn(p3, `card:${c('4', 'S')}`);
+    await clickOn(p3, 'pile');
+  } else {
     await clickOn(p3, `card:${c('4', 'S')}`);
     await clickOn(p3, 'pile');
     await p3.click('#enter-vr');
     await eventually(() => names(p3), (n) => n.includes('button:recentre') && !n.includes('yourTurn'), 'in the headset, waiting for Anna to play');
+  }
+  await eventually(() => p3.evaluate(() => (window as any).__canasta3d.acting().length), (n) => n === 1, 'Anna acts out her move', 8000);
+  await eventually(holders, (n) => n === 3, 'the card she draws goes into her holder', 8000);
+  await eventually(holders, (n) => n === 2, 'the card she discards comes out of it', 8000);
+  if (iwer) {
     await eventually(() => names(p3), (n) => n.includes('yourTurn'), '"Your turn!" appears in the headset when my turn comes', 12000);
     await p3.screenshot({ path: `${SHOTS}/melds-vr-flash.png` });
     await eventually(() => names(p3), (n) => !n.includes('yourTurn'), 'and goes away by itself');

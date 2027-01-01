@@ -209,7 +209,7 @@ function showToast(text: string): void {
 }
 
 function resetGameState(): void {
-  turnFlash?.remove();
+  stopTurnFlash();
   you = -1;
   room = null;
   view = null;
@@ -273,11 +273,20 @@ function handleMessage(msg: ServerMsg): void {
     overlayOpen = view?.status === 'handOver' || view?.status === 'gameOver';
   }
   render();
-  if (turnBegins) flashYourTurn();
-  else if (view?.turn.player !== you || view.status !== 'playing') turnFlash?.remove();
+  if (turnBegins) {
+    // At the 3D table, first let the player before me finish putting their card down.
+    window.clearTimeout(turnFlashTimer);
+    turnFlashTimer = window.setTimeout(flashYourTurn, in3d && previous ? 900 : 0);
+  } else if (view?.turn.player !== you || view.status !== 'playing') stopTurnFlash();
 }
 
 let turnFlash: HTMLElement | null = null;
+let turnFlashTimer: number | undefined;
+
+function stopTurnFlash(): void {
+  window.clearTimeout(turnFlashTimer);
+  turnFlash?.remove();
+}
 
 /** A big "Your turn!" that flashes and fades by itself. It sits outside the page that render() rebuilds, and never blocks a tap. */
 function flashYourTurn(): void {

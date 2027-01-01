@@ -89,6 +89,8 @@ interface MeldZone {
   farZ?: number;
   nearZ?: number;
   tilt: number;
+  /** Turned about the vertical, so the melds at the sides face my seat. */
+  yaw?: number;
   scale: number;
   caption?: string;
 }
@@ -109,7 +111,8 @@ interface AvatarParts {
   eyes: THREE.Mesh[];
   mouth: THREE.Mesh;
   nextBlink: number;
-  reach: { to: THREE.Vector3; start: number } | null;
+  /** The movement being acted out: from where the hand was, through these points (seat space), and back to rest. */
+  move: { from: THREE.Vector3; via: { to: THREE.Vector3; at: number }[]; start: number } | null;
   /** The ready-made person, once its model has loaded; until then (or if it can't load) the simple figure shows. */
   person: Person | null;
   /** Which model this seat shows: the player's own choice, or the seat's default. */
@@ -117,6 +120,8 @@ interface AvatarParts {
   /** The simple figure's parts, hidden once the person is there. */
   simple: THREE.Object3D[];
   online: boolean;
+  /** Height of their card holder above the table. */
+  holderY: number;
 }
 
 /** A look for each seat: shirt, skin and hair, so the players are easy to tell apart. */
@@ -126,13 +131,21 @@ const LOOKS: ({ shirt: number; skin: number; hair: number; long: boolean } & { p
   { shirt: 0x47a86b, skin: 0xc68d63, hair: 0x1f1a17, long: false, person: { build: 'man', skin: 0xb98a6a, hair: 0x2a2420, outfit: 0xc0ecc4 } },
   { shirt: 0x8e4fc9, skin: 0xf3d2b8, hair: 0xc9963f, long: true, person: { build: 'woman', skin: 0xfff2e8, hair: 0xe0b060, outfit: 0xdcc4ff } },
 ];
-/** Where a ready-made person rests their hands (seat space): low in front, holding their cards. */
-const PERSON_HAND_L = new THREE.Vector3(0.1, 0.87, 0.25);
-const PERSON_HAND_R = new THREE.Vector3(-0.1, 0.87, 0.25);
+/** The players' card holder, in seat space: on the table in front of them, a hand resting on either side. */
+const HOLDER_Z = 0.28;
+/** How high the cards stand in the holder across the table and in those at the sides: just above the melds that lie in front of it. */
+const HOLDER_FAR_Y = 0.21;
+const HOLDER_SIDE_Y = 0.14;
+const PERSON_HAND_L = new THREE.Vector3(0.21, TABLE_Y + 0.045, 0.3);
+const PERSON_HAND_R = new THREE.Vector3(-0.21, TABLE_Y + 0.045, 0.3);
+/** Every move by another player looks the same, whichever cards are played. Times in seconds. */
+const ACT_TAKE = 0.2; // the hand is at the card holder (or has reached the stock or pile)
+const ACT_PUT = 0.62; // the card arrives
+const ACT_END = 0.98; // the hand is back at rest
 const SHOULDER_L = new THREE.Vector3(-0.19, 1.12, 0.02);
 const SHOULDER_R = new THREE.Vector3(0.19, 1.12, 0.02);
-const HAND_L = new THREE.Vector3(-0.13, 0.88, 0.27);
-const HAND_R = new THREE.Vector3(0.13, 0.88, 0.27);
+const HAND_L = new THREE.Vector3(-0.21, TABLE_Y + 0.045, 0.3);
+const HAND_R = new THREE.Vector3(0.21, TABLE_Y + 0.045, 0.3);
 const UP = new THREE.Vector3(0, 1, 0);
 
 /** Stretch a unit-height cylinder between two points. */
@@ -195,7 +208,11 @@ export class Table3D {
   private turnFlash: { panel: THREE.Mesh; t0: number } | null = null;
   private clock = new THREE.Clock();
   /** Cards on their way to a new place. */
-  private glides: { obj: THREE.Object3D; fromPos: THREE.Vector3; fromQuat: THREE.Quaternion; toPos: THREE.Vector3; toQuat: THREE.Quaternion; t0: number }[] = [];
+  private glides: { obj: THREE.Object3D; fromPos: THREE.Vector3; fromQuat: THREE.Quaternion; toPos: THREE.Vector3; toQuat: THREE.Quaternion; t0: number; dur: number; back?: THREE.Object3D }[] = [];
+  /** The cards standing in each other player's holder (backs towards me), rebuilt on every update. */
+  private holders = new Map<number, THREE.Mesh[]>();
+  /** Where each side's melds lie, for the players' hands to reach to. */
+  private meldSpots = new Map<number, THREE.Vector3>();
   /** Where carried cards were let go, until the next rebuild. */
   private carried = new Map<number, { pos: THREE.Vector3; quat: THREE.Quaternion }>();
 
@@ -247,6 +264,10 @@ export class Table3D {
       },
       /** True while cards are still gliding to their places. */
       gliding: () => this.glides.length > 0,
+      /** Seats whose figure is acting out a move right now. */
+      acting: () => [...this.avatars].filter(([, av]) => av.move).map(([seat]) => seat),
+      /** How many cards stand in each other player's holder. */
+      holders: () => [...this.holders].map(([seat, cards]) => ({ seat, cards: cards.length })),
       names: () => [...this.named.keys()],
       world: (name: string) => {
         this.finishGlides();
@@ -441,16 +462,31 @@ export class Table3D {
     // one the player before me has just discarded comes from their hand.
     const drew = !!now && !!prev && now.handNumber === prev.handNumber && now.stockCount < prev.stockCount && prev.turn.player === now.you;
     const stock = this.named.get('stock');
-    const discarder = prev && now && prev.turn.player !== now.you && now.pile.length > prev.pile.length ? this.avatars.get(prev.turn.player) : undefined;
-    const pileTop = this.named.get('pile');
+    // Another player's cards, discarded or melded, come out of their card holder in step with their hand.
+    const actor = prev && now && now.handNumber === prev.handNumber && prev.turn.player !== now.you ? prev.turn.player : null;
+    const holder = actor === null ? undefined : this.holders.get(actor);
+    const slot = holder?.[Math.floor(holder.length / 2)] ?? (actor === null ? undefined : this.avatars.get(actor)?.root);
+    const onTable = new Set<number>();
+    if (now && actor !== null) {
+      for (const id of now.sides[sideOf(now.config, actor)]!.melds.flatMap((x) => x.cardIds)) onTable.add(id);
+      const top = now.pile[now.pile.length - 1];
+      if (now.pile.length > prev!.pile.length && top !== undefined) onTable.add(top);
+    }
     this.dynamic.traverse((o) => {
       const id = o.userData.cardId as number | undefined;
       if (id === undefined || !o.parent) return;
       let from = before.get(id);
       if (!from && drew && stock && o.userData.hit?.kind === 'card') from = { pos: stock.getWorldPosition(new THREE.Vector3()), quat: stock.getWorldQuaternion(new THREE.Quaternion()) };
-      if (!from && discarder && o === pileTop) {
-        const pos = discarder.root.localToWorld(new THREE.Vector3(0, 0.95, 0.28));
-        from = { pos, quat: discarder.root.getWorldQuaternion(new THREE.Quaternion()) };
+      let back: THREE.Object3D | undefined;
+      if (!from && slot && onTable.has(id)) {
+        // It leaves the holder with its back to me and turns face up on the way.
+        const pos = slot === this.avatars.get(actor!)?.root ? slot.localToWorld(new THREE.Vector3(0, TABLE_Y + 0.08, HOLDER_Z)) : slot.getWorldPosition(new THREE.Vector3());
+        const quat = slot.getWorldQuaternion(new THREE.Quaternion()).multiply(new THREE.Quaternion().setFromAxisAngle(UP, Math.PI));
+        from = { pos, quat };
+        back = this.card(null);
+        back.rotation.y = Math.PI;
+        back.position.z = -0.0008;
+        o.add(back);
       }
       if (!from) return;
       const to = o.getWorldPosition(new THREE.Vector3());
@@ -462,19 +498,36 @@ export class Table3D {
         fromQuat: parentQuat.clone().multiply(from.quat),
         toPos: o.position.clone(),
         toQuat: o.quaternion.clone(),
-        t0,
+        t0: back ? t0 + ACT_TAKE : t0,
+        dur: back ? ACT_PUT - ACT_TAKE : GLIDE_S,
+        back,
       });
     });
+    // A player draws: the new card in their holder comes from the stock.
+    const drawn = holder?.[holder.length - 1];
+    if (drawn?.parent && stock && now && prev && now.stockCount < prev.stockCount) {
+      const parentQuat = drawn.parent.getWorldQuaternion(new THREE.Quaternion()).invert();
+      this.glides.push({
+        obj: drawn,
+        fromPos: drawn.parent.worldToLocal(stock.getWorldPosition(new THREE.Vector3())),
+        fromQuat: parentQuat.multiply(stock.getWorldQuaternion(new THREE.Quaternion())),
+        toPos: drawn.position.clone(),
+        toQuat: drawn.quaternion.clone(),
+        t0: t0 + ACT_TAKE,
+        dur: ACT_PUT - ACT_TAKE,
+      });
+    }
     this.moveGlides(t0);
   }
 
   /** Move gliding cards along (ease-out, about a third of a second). */
   private moveGlides(t: number): void {
     this.glides = this.glides.filter((g) => {
-      const k = Math.min(1, (t - g.t0) / GLIDE_S);
+      const k = Math.min(1, Math.max(0, (t - g.t0) / g.dur));
       const e = 1 - (1 - k) ** 3;
       g.obj.position.lerpVectors(g.fromPos, g.toPos, e);
       g.obj.quaternion.slerpQuaternions(g.fromQuat, g.toQuat, e);
+      if (k >= 1) g.back?.removeFromParent();
       return k < 1;
     });
   }
@@ -482,6 +535,7 @@ export class Table3D {
   /** Put every gliding card at its final place at once (before measuring positions, and for tests). */
   private finishGlides(): void {
     for (const g of this.glides) {
+      g.back?.removeFromParent();
       g.obj.position.copy(g.toPos);
       g.obj.quaternion.copy(g.toQuat);
     }
@@ -505,7 +559,7 @@ export class Table3D {
 
     this.buildCenter(m);
     const sides = sideCount(v.config);
-    this.buildMelds(m, mySide, { x: 0, width: 1.8, farZ: TABLE_Z + 0.16, tilt: 0.12, scale: 1.65 }, m.canAddToMelds);
+    this.buildMelds(m, mySide, { x: 0, width: sides === 4 ? 1 : 1.8, farZ: TABLE_Z + 0.16, tilt: 0.12, scale: 1.65 }, m.canAddToMelds);
     for (let rel = 1; rel < sides; rel++) {
       const side = (mySide + rel) % sides;
       const caption = isPartnership(v.config) ? 'Their melds' : `${m.seatNames[side] ?? `Seat ${side + 1}`}'s melds`;
@@ -662,39 +716,48 @@ export class Table3D {
     const far = { nearZ: TABLE_Z - 0.26, tilt: 0.75, scale: 2 };
     if (sides === 2) return { x: 0, width: 1.8, ...far };
     if (sides === 3) return { x: rel === 1 ? -0.47 : 0.47, width: 0.88, ...far };
-    if (rel === 2) return { x: 0, width: 1.1, ...far };
-    return { x: rel === 1 ? -0.62 : 0.62, width: 0.6, nearZ: TABLE_Z + 0.06, tilt: 0.6, scale: 1.75 };
+    if (rel === 2) return { x: 0, width: 0.72, ...far };
+    const x = rel === 1 ? -0.54 : 0.54;
+    const nearZ = TABLE_Z + 0.07;
+    return { x, width: 0.62, nearZ, tilt: 0.65, yaw: Math.atan2(-x, -nearZ), scale: 1.85 };
   }
 
   private buildMelds(m: TableModel, side: number, zone: MeldZone, clickable: boolean): void {
     const st = m.view.sides[side]!;
+    // The row is laid out around its own origin, then turned as a whole.
+    const row = new THREE.Group();
+    row.position.set(zone.x, TABLE_Y, zone.nearZ ?? zone.farZ!);
+    row.rotation.y = zone.yaw ?? 0;
+    this.dynamic.add(row);
+    row.updateMatrix();
+    this.meldSpots.set(side, new THREE.Vector3(0, 0.06, zone.nearZ === undefined ? 0.1 : -0.1).applyMatrix4(row.matrix));
     const count = st.melds.length + (st.redThrees.length ? 1 : 0);
     if (!count) return;
     const scale = Math.min(zone.scale, zone.width / (count * MELD_GAP));
-    const at = (i: number) => zone.x + (i - (count - 1) / 2) * MELD_GAP * scale;
-    st.melds.forEach((meld, i) => this.buildMeld(m, meld, at(i), zone, scale, clickable));
-    if (st.redThrees.length) this.buildMeld(m, { rank: '3', cardIds: st.redThrees }, at(count - 1), zone, scale, false, 'Red 3');
+    const at = (i: number) => (i - (count - 1) / 2) * MELD_GAP * scale;
+    st.melds.forEach((meld, i) => this.buildMeld(row, m, meld, at(i), zone, scale, clickable));
+    if (st.redThrees.length) this.buildMeld(row, m, { rank: '3', cardIds: st.redThrees }, at(count - 1), zone, scale, false, 'Red 3');
     if (zone.caption) {
       const l = textPanel(zone.caption, { width: 0.34, height: 0.04, size: 0.026 });
-      l.position.set(zone.x, TABLE_Y + 0.016, zone.nearZ! + 0.03);
+      l.position.set(0, 0.016, 0.03);
       l.rotation.x = -0.9;
-      this.dynamic.add(l);
+      row.add(l);
     }
   }
 
   /** One meld: its cards in a column on a bright backing, leaning towards me, with a large sign above it. */
-  private buildMeld(m: TableModel, meld: Meld, x: number, zone: MeldZone, scale: number, clickable: boolean, name?: string): void {
+  private buildMeld(row: THREE.Group, m: TableModel, meld: Meld, x: number, zone: MeldZone, scale: number, clickable: boolean, name?: string): void {
     const canasta = isCanasta(meld);
     const natural = canasta && isNaturalCanasta(meld);
     const n = meld.cardIds.length;
-    const step = canasta ? 0.006 : Math.min(MELD_STEP, 0.078 / Math.max(1, n - 1)); // long melds close up a little
+    const step = canasta ? 0.006 : Math.min(MELD_STEP, (zone.nearZ === undefined ? 0.078 : 0.064) / Math.max(1, n - 1)); // long melds close up, so they hide nothing behind them
     const length = CARD_H + step * (n - 1);
     const g = new THREE.Group();
     g.scale.setScalar(scale);
     g.rotation.x = -Math.PI / 2 + zone.tilt;
-    const nearZ = zone.nearZ ?? zone.farZ! + length * scale * Math.cos(zone.tilt);
-    g.position.set(x, TABLE_Y + 0.003, nearZ);
-    this.dynamic.add(g);
+    // Mine grow towards me from the far edge; the others' grow away from me.
+    g.position.set(x, 0.003, zone.nearZ === undefined ? length * scale * Math.cos(zone.tilt) : 0);
+    row.add(g);
 
     const chosen = clickable && m.target === meld.rank;
     const color = chosen ? 0xffd54a : canasta ? (natural ? 0xd32f2f : 0x222222) : 0xf3e6bd;
@@ -716,7 +779,7 @@ export class Table3D {
     const sign = textPanel(canasta ? `${title}\ncanasta` : title, {
       width: (CARD_W + 0.007) * scale,
       height: signH * scale,
-      size: (title.length > 6 || canasta ? 0.0125 : 0.018) * scale,
+      size: (title.length > 6 || canasta ? 0.0125 : title.length > 4 ? 0.0155 : 0.018) * scale,
       bold: true,
       bg: canasta ? (natural ? '#d32f2f' : '#222') : '#f3e6bd',
       fg: canasta ? '#fff' : '#111',
@@ -788,17 +851,20 @@ export class Table3D {
   // ---------------------------------------------------------------- avatars
 
   /** Where each other seat sits, relative to me (seat order runs clockwise, so the next player is on my left). */
-  private seatPose(rel: number, players: number): { x: number; z: number; ry: number } {
+  private seatPose(rel: number, players: number, sides: number): { x: number; z: number; ry: number } {
     if (players === 3) return { x: rel === 1 ? -0.5 : 0.5, z: FAR_SEAT_Z, ry: rel === 1 ? 0.3 : -0.3 };
     if (players === 2 || rel === 2) return { x: 0, z: FAR_SEAT_Z, ry: 0 };
-    if (rel === 1) return { x: -TABLE_W / 2 - 0.3, z: TABLE_Z, ry: Math.PI / 2 };
-    return { x: TABLE_W / 2 + 0.3, z: TABLE_Z, ry: -Math.PI / 2 };
+    // With melds of their own lying at the sides, those players sit a little further along, behind them.
+    const z = sides === 4 ? TABLE_Z - 0.2 : TABLE_Z;
+    if (rel === 1) return { x: -TABLE_W / 2 - 0.24, z, ry: Math.PI / 2 };
+    return { x: TABLE_W / 2 + 0.24, z, ry: -Math.PI / 2 };
   }
 
   private buildAvatars(m: TableModel): void {
     const v = m.view;
     const n = v.config.players;
     const keep = new Set<number>();
+    this.holders.clear();
     for (let rel = 1; rel < n; rel++) {
       const seat = (v.you + rel) % n;
       keep.add(seat);
@@ -817,7 +883,7 @@ export class Table3D {
         this.avatars.set(seat, av);
         this.tableRoot.add(av.root);
       }
-      const pose = this.seatPose(rel, n);
+      const pose = this.seatPose(rel, n, sideCount(v.config));
       av.root.position.set(pose.x, 0, pose.z);
       av.root.rotation.y = pose.ry;
       const online = m.seatOnline[seat] ?? false;
@@ -843,21 +909,10 @@ export class Table3D {
       tag.position.set(0, 1.575, 0);
       this.billboards.push(tag);
       seatGroup.add(tag);
-      // Their hand, backs towards me, held in front of the body.
+      // Their cards stand in a holder on the table, backs towards me.
       const count = v.handSizes[seat] ?? 0;
-      const shown = Math.min(count, 15);
-      const fan = new THREE.Group();
-      fan.position.set(0, 0.95, 0.28);
-      fan.rotation.x = 0.35;
-      seatGroup.add(fan);
-      for (let i = 0; i < shown; i++) {
-        const a = (i - (shown - 1) / 2) * 0.06;
-        const c = this.card(null);
-        c.scale.setScalar(0.9);
-        c.position.set(0.2 * Math.sin(a), 0.2 * Math.cos(a) - 0.2, -i * 0.0008);
-        c.rotation.z = a;
-        fan.add(c);
-      }
+      av.holderY = Math.abs(pose.ry) > 1 ? HOLDER_SIDE_Y : HOLDER_FAR_Y;
+      this.holders.set(seat, this.buildHolder(seatGroup, count, av.holderY));
       const countTag = textPanel(`${m.seatNames[seat] ?? `Seat ${seat + 1}`} · ${count} cards`, { width: 0.4, height: 0.064, size: 0.034, bold: true, bg: 'rgba(255,255,255,0.95)', fg: '#111' });
       // A name badge on the chest as well, so names show even when the sign above the head is out of view.
       countTag.position.set(0, 1.07, 0.13);
@@ -871,6 +926,30 @@ export class Table3D {
         this.avatars.delete(seat);
       }
     }
+  }
+
+  /** A wooden card holder with the backs of `count` cards, in front of a player. Returns the cards. */
+  private buildHolder(seat: THREE.Group, count: number, base: number): THREE.Mesh[] {
+    const wood = new THREE.MeshStandardMaterial({ color: 0x8a5a34, roughness: 0.55 });
+    const block = (w: number, h: number, d: number, y: number, z: number, x = 0) => {
+      const b = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), wood);
+      b.position.set(x, TABLE_Y + y, HOLDER_Z + z);
+      seat.add(b);
+    };
+    const width = 0.29;
+    block(width, 0.014, 0.075, 0.007, 0); // foot
+    for (const x of [-0.09, 0.09]) block(0.02, base - 0.02, 0.022, base / 2, 0, x); // legs
+    block(width, 0.012, 0.045, base - 0.008, 0); // shelf
+    block(width, 0.03, 0.008, base + 0.005, 0.018); // lip on my side
+    const shown = Math.min(count, 15);
+    const step = Math.min(0.022, (width - CARD_W) / Math.max(1, shown - 1));
+    return Array.from({ length: shown }, (_, i) => {
+      const c = this.card(null);
+      c.position.set((i - (shown - 1) / 2) * step, TABLE_Y + base + CARD_H / 2 - 0.002, HOLDER_Z + 0.004 - i * 0.0008);
+      c.rotation.x = -0.14; // leaning back towards their owner
+      seat.add(c);
+      return c;
+    });
   }
 
   /** A player who is away is drawn see-through. */
@@ -995,7 +1074,7 @@ export class Table3D {
     back.position.set(0, 0.72, -0.27);
     root.add(seat, back);
     const simple = root.children.filter((o) => o !== seat && o !== back);
-    const av: AvatarParts = { root, body, head, left, right, arms, elbows, eyes, mouth, nextBlink: Math.random() * 4, reach: null, person: null, build, simple, online: true };
+    const av: AvatarParts = { root, body, head, left, right, arms, elbows, eyes, mouth, nextBlink: Math.random() * 4, move: null, person: null, build, simple, online: true, holderY: HOLDER_FAR_Y };
     this.poseArms(av);
     void this.addPerson(av, { ...look.person, build });
     return av;
@@ -1014,7 +1093,7 @@ export class Table3D {
     }
   }
 
-  /** Phones send no movements, so avatars act out the moves the game reports: drawing, discarding, taking the pile. */
+  /** Phones send no movements, so avatars act out the moves the game reports, always with the same few movements. */
   private animateAvatarsFromChanges(): void {
     const now = this.model?.view;
     const before = this.previous?.view;
@@ -1022,14 +1101,34 @@ export class Table3D {
     const actor = before.turn.player;
     const av = this.avatars.get(actor);
     if (!av) return;
-    const target = new THREE.Vector3();
-    if (now.stockCount < before.stockCount) target.set(STOCK_X, TABLE_Y + 0.03, TABLE_Z);
-    else if (now.pile.length !== before.pile.length) target.set(PILE_X, TABLE_Y + 0.03, TABLE_Z);
-    else if (now.sides.some((s, i) => s.melds.length !== before.sides[i]!.melds.length)) target.set(0, TABLE_Y + 0.03, TABLE_Z - 0.35);
+    const side = sideOf(now.config, actor);
+    const melded = (v: PlayerView) => v.sides[side]!.melds.reduce((n, m) => n + m.cardIds.length, 0);
+    const seat = (v: THREE.Vector3) => av.root.worldToLocal(this.tableRoot.localToWorld(v.clone()));
+    const holder = new THREE.Vector3(0, TABLE_Y + av.holderY + 0.05, HOLDER_Z - 0.03);
+    const stock = seat(new THREE.Vector3(STOCK_X, TABLE_Y + 0.05, TABLE_Z));
+    const pile = seat(new THREE.Vector3(PILE_X, TABLE_Y + 0.05, TABLE_Z));
+    let path: [THREE.Vector3, THREE.Vector3];
+    if (now.stockCount < before.stockCount) path = [stock, holder];
+    else if (now.pile.length > before.pile.length) path = [holder, pile];
+    else if (now.pile.length < before.pile.length) path = [pile, holder];
+    else if (melded(now) > melded(before)) path = [holder, seat(this.meldSpots.get(side)!)];
     else return;
-    this.tableRoot.localToWorld(target);
-    av.root.worldToLocal(target);
-    av.reach = { to: target, start: this.clock.getElapsedTime() };
+    av.move = { from: av.right.position.clone(), via: [{ to: path[0], at: ACT_TAKE }, { to: path[1], at: ACT_PUT }], start: this.clock.getElapsedTime() };
+  }
+
+  /** Where the moving hand is, `s` seconds into a movement; null once it is back at rest. */
+  private handAt(move: NonNullable<AvatarParts['move']>, rest: THREE.Vector3, s: number): THREE.Vector3 | null {
+    let from = move.from;
+    let start = 0;
+    for (const { to, at } of [...move.via, { to: rest, at: ACT_END }]) {
+      if (s < at) {
+        const k = (s - start) / (at - start);
+        return new THREE.Vector3().lerpVectors(from, to, k * k * (3 - 2 * k));
+      }
+      from = to;
+      start = at;
+    }
+    return null;
   }
 
   private animateAvatars(t: number): void {
@@ -1050,13 +1149,12 @@ export class Table3D {
       const rest = av.person ? PERSON_HAND_R : HAND_R;
       av.right.position.copy(rest);
       let stretch = 0;
-      if (av.reach) {
-        const k = (t - av.reach.start) / (av.person ? 1.3 : 0.9);
-        if (k >= 1) av.reach = null;
-        else {
-          stretch = Math.sin(Math.PI * k);
-          av.right.position.lerpVectors(rest, av.reach.to, stretch);
-        }
+      if (av.move) {
+        const hand = this.handAt(av.move, rest, t - av.move.start);
+        if (hand) {
+          av.right.position.copy(hand);
+          stretch = Math.min(1, Math.max(0, hand.z - rest.z) / 0.5);
+        } else av.move = null;
       }
       // A real arm can't reach the middle of the table sitting up straight: lean over to reach it.
       if (av.person) av.person.pose([PERSON_HAND_L, av.right.position], av.body.rotation.x * 1.4 + stretch * 0.55, av.head.rotation.x * 0.7, av.head.rotation.y);
