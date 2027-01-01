@@ -101,11 +101,39 @@ try {
   await mumNew.page.goto(base);
   await eventually(() => mumNew.page.locator('.saved-game').innerText(), (t) => /Your game with Mark/.test(t), "Mum's phone offers the game again");
 
+  // ------------------------------------------------ games against the computer join the same list
+  console.log('games against the computer');
+  await m2.goto(base);
+  await m2.click('#vs2');
+  await m2.locator('#hand .card').first().waitFor();
+  await m2.click('.topbar button:has-text("Leave")');
+  await m2.click('#vs2'); // a second game against the computer must not replace the first
+  await m2.locator('#hand .card').first().waitFor();
+  await m2.click('.topbar button:has-text("Leave")');
+  await eventually(() => m2.locator('.saved-game').count(), (n) => n === 4, 'two online games and two computer games in one list');
+  check((await m2.locator('#rejoin-panel').evaluate((el) => el === el.parentElement!.querySelector('section'))), 'the list is the first thing on the start page');
+  const titles = await m2.locator('.saved-title').allInnerTexts();
+  check(titles.filter((t) => /against the computer/.test(t)).length === 2, 'both computer games are listed');
+  check(/against the computer/.test(titles[0]!), 'the most recently played game comes first');
+  await m2.screenshot({ path: `${SHOTS}/all-unfinished.png`, fullPage: true });
+  await m2.locator('#resume').click();
+  await m2.locator('#hand .card').first().waitFor();
+  check((await m2.locator('#hand .card').count()) > 0, 'a computer game continues from the list');
+  await m2.click('.topbar button:has-text("Leave")');
+  await m2.locator('#discard-save').click();
+  await m2.locator('#discard-save').click();
+  await eventually(() => m2.locator('.saved-game').count(), (n) => n === 3, 'a computer game can be deleted with two taps');
+
+  // Inviting someone: a ready email with the app's address, in the person's own email program.
+  const mail = (await m2.locator('#invite-mail').getAttribute('data-href'))!;
+  check(mail.startsWith('mailto:?subject=') && decodeURIComponent(mail).includes(`${base}/`), 'the invite email carries the link to the app');
+  check((await m2.locator('#invite-panel button', { hasText: 'Copy the link' }).count()) === 1, 'the link can also be copied (for a headset without email)');
+
   // "Remove from list" removes the offer.
   await m2.goto(base);
-  await eventually(() => m2.locator('.saved-game').count(), (n) => n === 2, 'both games listed');
+  await eventually(() => m2.locator('.saved-game').count(), (n) => n === 3, 'all games listed');
   await m2.locator(`.saved-game[data-code="${code2}"] .forget`).click();
-  check((await m2.locator('.saved-game').count()) === 1, '"Remove from list" removes that game only');
+  check((await m2.locator('.saved-game').count()) === 2, '"Remove from list" removes that game only');
 
   check(errors.length === 0, `no JavaScript errors (${errors.join('; ') || 'none'})`);
   console.log('\nPASS: rejoin');

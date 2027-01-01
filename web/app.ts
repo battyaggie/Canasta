@@ -19,7 +19,8 @@ import type { ClientMsg, Figure, Mode, RoomInfo, RoomSummary, ServerMsg } from '
 import { cardBack, cardEl, cardLabel, handGroup, sortHand } from './cardview.js';
 import { h } from './dom.js';
 import { shortMeld, splitIntoMelds } from './meldbuild.js';
-import { LocalTransport, clearSavedLocal, loadSavedLocal, type Status, type Transport, WsTransport } from './transport.js';
+import { LocalTransport, clearSavedLocal, loadSavedLocal, loadSavedLocals, type SavedLocal, type Status, type Transport, WsTransport } from './transport.js';
+import type { RoomData } from '../server/room.js';
 import { Voice } from './voice.js';
 import type { Table3D, TableActions, TableModel } from './xr/table3d.js';
 
@@ -132,6 +133,7 @@ function savedTables(): string[] {
 function rememberTable(code: string): void {
   safeSet('canasta.rooms', JSON.stringify([code, ...savedTables().filter((c) => c !== code)].slice(0, MAX_SAVED)));
   safeSet('canasta.lastRoom', code);
+  safeSet(`canasta.opened.${code}`, String(Date.now())); // for putting the list in order
 }
 
 function forgetTable(code: string): void {
@@ -422,8 +424,10 @@ async function createTable(): Promise<void> {
   }
 }
 
-function startLocal(players: PlayerCount, { resume = false, vsComp = false, individual = false } = {}): void {
-  const saved = resume ? loadSavedLocal() : null;
+/** `resume`: the id of a saved game on this device to carry on with. */
+function startLocal(players: PlayerCount, { resume = '', vsComp = false, individual = false } = {}): void {
+  const data = resume ? loadSavedLocal(resume) : null;
+  const saved: SavedLocal | null = data ? { id: resume, data } : null;
   isLocal = true;
   roomCode = 'LOCAL';
   const vs = vsComp ? { level: form.botLevel, name: form.name.trim() || undefined } : undefined;
@@ -668,6 +672,103 @@ function rankText(rank: string): string {
 
 // ------------------------------------------------------------------ screens
 
+/** "Against the computer" and "Hand 2 · You 1,200, Computer 950 · last played yesterday". */
+function describeLocal(data: RoomData): { title: string; detail: string } {
+  const g = data.game!;
+  const bots = data.settings.bots ?? [];
+  const fmt = (n: number) => n.toLocaleString('en');
+  const names = data.seats.map((s) => s.name);
+  let title: string;
+  let score: string;
+  if (bots.length) {
+    const me = data.seats.findIndex((_, i) => !bots.includes(i));
+    const mySide = sideOf(g.config, me);
+    title = bots.length === 1 ? 'Your game against the computer' : `Your game against ${bots.length} computer players`;
+    score =
+      g.scores.length === 2 && data.settings.players === 4 && !g.config.individual
+        ? `Your side ${fmt(g.scores[mySide]!)}, the computers ${fmt(g.scores[1 - mySide]!)}`
+        : g.scores.map((n, side) => `${side === mySide ? 'You' : names[data.seats.findIndex((_, i) => sideOf(g.config, i) === side)] ?? 'Computer'} ${fmt(n)}`).join(', ');
+  } else {
+    title = `Pass & play with ${data.settings.players} players`;
+    score = g.scores.map(fmt).join(' to ');
+  }
+  const bits = [`Hand ${g.handNumber}`, score];
+  if (data.lastMoveAt) bits.push(`last played ${ago(data.lastMoveAt)}`);
+  return { title, detail: bits.join(' · ') };
+}
+
+/** The list of unfinished games at the top of the start page, most recently played first. */
+function renderUnfinished(tables: string[]): HTMLElement | null {
+  tables.forEach(loadSummary);
+  type Item = { when: number; el: HTMLElement };
+  const items: Item[] = [];
+  let firstOnline = true;
+  let firstLocal = true;
+
+  const entry = (key: string, d: { title: string; detail: string }, tag: string | null, cont: () => void, forget: () => void, ids: [string, string] | null, forgetLabel: string) =>
+    h(
+      'div',
+      { class: 'saved-game', 'data-code': key },
+      h('p', { class: 'saved-title' }, h('strong', {}, d.title), tag ? h('span', { class: 'rejoin-code muted' }, ` ${tag}`) : null),
+      h('p', { class: 'muted saved-detail' }, d.detail),
+      h(
+        'div',
+        { class: 'row buttons' },
+        h('button', { ...(ids ? { id: ids[0] } : {}), class: 'primary continue', onclick: cont }, 'Continue this game'),
+        h('button', { ...(ids ? { id: ids[1] } : {}), class: 'forget', onclick: forget }, forgetLabel),
+      ),
+    );
+
+  for (const code of tables) {
+    const sum = summaries.get(code);
+    if (!sum) continue; // finished or vanished tables drop out of the list
+    const d = describeSaved(code, sum);
+    const ids: [string, string] | null = firstOnline ? ['rejoin', 'forget-last'] : null;
+    firstOnline = false;
+    items.push({
+      when: Math.max(typeof sum === 'object' ? (sum.lastMoveAt ?? 0) : 0, Number(safeGet(`canasta.opened.${code}`)) || 0),
+      el: entry(code, d, d.title.includes(code) ? null : `(online, table ${code})`, () => void joinOnline(code, form.name.trim()), () => (forgetTable(code), render()), ids, 'Remove from list'),
+    });
+  }
+
+  for (const saved of loadSavedLocals()) {
+    const ids: [string, string] | null = firstLocal ? ['resume', 'discard-save'] : null;
+    firstLocal = false;
+    const confirming = confirmDelete === saved.id;
+    items.push({
+      when: saved.data.lastMoveAt ?? 0,
+      el: entry(
+        saved.id,
+        describeLocal(saved.data),
+        '(on this device)',
+        () => ((confirmDelete = null), startLocal(saved.data.settings.players, { resume: saved.id })),
+        () => {
+          // This deletes the game itself, so it takes a second tap.
+          if (confirming) {
+            clearSavedLocal(saved.id);
+            confirmDelete = null;
+          } else confirmDelete = saved.id;
+          render();
+        },
+        ids,
+        confirming ? 'Tap again to delete it' : 'Delete this game',
+      ),
+    });
+  }
+
+  if (!items.length) return null;
+  items.sort((a, b) => b.when - a.when);
+  return h(
+    'section',
+    { class: 'panel rejoin', id: 'rejoin-panel' },
+    h('h2', {}, items.length === 1 ? 'Your unfinished game' : 'Your unfinished games'),
+    ...items.map((i) => i.el),
+  );
+}
+
+/** A saved game on this device whose "Delete" was tapped once. */
+let confirmDelete: string | null = null;
+
 function renderHome(): HTMLElement {
   const params = new URLSearchParams(location.search);
   const linkCode = (params.get('room') ?? '').toUpperCase();
@@ -734,33 +835,8 @@ function renderHome(): HTMLElement {
         )
       : null,
 
-    // Unfinished online games this device sits at: one tap to carry on, days or weeks later.
-    (() => {
-      const tables = linkCode || form.claim ? [] : savedTables();
-      tables.forEach(loadSummary);
-      const shown = tables.filter((c) => summaries.has(c)); // finished or vanished tables drop out of the list
-      if (!shown.length) return null;
-      return h(
-        'section',
-        { class: 'panel rejoin', id: 'rejoin-panel' },
-        h('h2', {}, shown.length === 1 ? 'Your unfinished game' : 'Your unfinished games'),
-        ...shown.map((code, i) => {
-          const d = describeSaved(code, summaries.get(code));
-          return h(
-            'div',
-            { class: 'saved-game', 'data-code': code },
-            h('p', { class: 'saved-title' }, h('strong', {}, d.title), d.title.includes(code) ? null : h('span', { class: 'rejoin-code muted' }, ` (table ${code})`)),
-            h('p', { class: 'muted saved-detail' }, d.detail),
-            h(
-              'div',
-              { class: 'row buttons' },
-              h('button', { ...(i === 0 ? { id: 'rejoin' } : {}), class: 'primary continue', onclick: () => void joinOnline(code, form.name.trim()) }, 'Continue this game'),
-              h('button', { ...(i === 0 ? { id: 'forget-last' } : {}), class: 'forget', onclick: () => (forgetTable(code), render()) }, 'Remove from list'),
-            ),
-          );
-        }),
-      );
-    })(),
+    // Every unfinished game, against people online or against the computer on this device: one tap to carry on.
+    renderUnfinished(linkCode || form.claim ? [] : savedTables()),
 
     h(
       'section',
@@ -837,23 +913,6 @@ function renderHome(): HTMLElement {
       ),
     ),
 
-    (() => {
-      const saved = loadSavedLocal();
-      if (!saved) return null;
-      const g = saved.game!;
-      return h(
-        'section',
-        { class: 'panel' },
-        h('h2', {}, saved.settings.bots?.length ? 'Unfinished game against the computer' : 'Unfinished pass & play game'),
-        h('p', { class: 'muted' }, `${saved.settings.players} players · hand ${g.handNumber} · score ${g.scores.join(' to ')}`),
-        h(
-          'div',
-          { class: 'row buttons' },
-          h('button', { id: 'resume', class: 'primary', onclick: () => startLocal(saved.settings.players, { resume: true }) }, 'Resume'),
-          h('button', { id: 'discard-save', onclick: () => (clearSavedLocal(), render()) }, 'Discard it'),
-        ),
-      );
-    })(),
     h(
       'section',
       { class: 'panel' },
@@ -891,6 +950,44 @@ function renderHome(): HTMLElement {
         h('button', { id: 'vs4', onclick: () => startLocal(4, { vsComp: true }) }, 'You and a partner against two'),
       ),
     ),
+
+    // Invite someone to the app. Uses the person's own email program (nothing is sent by the app),
+    // or the phone's share menu, or simply copies the link (a headset may have no email program).
+    (() => {
+      const link = `${location.origin}/`;
+      const subject = 'Come and play Canasta with me';
+      const body = `Hello,\n\nI play Canasta with this free app and would love you to join me. Open this link on your phone, tablet, computer or Meta Quest:\n\n${link}\n\nType your name, then "Create table" or "Join" with the table code I give you. You can also play against the computer.\n\nSee you at the table!`;
+      const canShare = typeof navigator.share === 'function';
+      const mailto = `mailto:?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+      return h(
+        'section',
+        { class: 'panel invite', id: 'invite-panel' },
+        h('h2', {}, 'Invite someone to play'),
+        h('p', { class: 'muted' }, 'Opens your own email with a ready message and the link to this app. You only add their address.'),
+        h(
+          'div',
+          { class: 'row buttons' },
+          h(
+            'button',
+            {
+              id: 'invite-mail',
+              class: 'primary',
+              'data-href': mailto,
+              onclick: () => {
+                location.href = mailto;
+                // A headset or a computer without an email program does nothing: say what else works.
+                window.setTimeout(() => document.visibilityState === 'visible' && showToast('If no email opened, tap "Copy the link" and paste it into a message.'), 1500);
+              },
+            },
+            '✉️ Invite by email',
+          ),
+          canShare
+            ? h('button', { id: 'invite-share', onclick: () => void navigator.share({ title: subject, text: body.replace(link, '').trim(), url: link }).catch(() => {}) }, 'Send another way…')
+            : null,
+          copyButton('Copy the link', link),
+        ),
+      );
+    })(),
 
     h(
       'details',

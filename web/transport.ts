@@ -7,27 +7,66 @@ import type { ClientMsg, ServerMsg } from '../shared/protocol.js';
 import { Room, RoomError, defaultDeps, type RoomData } from '../server/room.js';
 import { type PlayerCount, botAction, describeBotAction } from '../engine/src/index.js';
 
-const SAVE_KEY = 'canasta.local.save';
+const OLD_SAVE_KEY = 'canasta.local.save'; // one game only, used by earlier versions
+const SAVES_KEY = 'canasta.local.saves';
+const MAX_LOCAL_SAVES = 5;
 
-/** The unfinished pass & play game kept on this device, if any (a phone may reload the page at any moment). */
-export function loadSavedLocal(): RoomData | null {
+/** An unfinished game on this device (against the computer, or pass & play). */
+export interface SavedLocal {
+  id: string;
+  data: RoomData;
+}
+
+const unfinished = (data: RoomData | null | undefined): boolean => !!data?.game && data.phase === 'playing';
+
+function readSaves(): SavedLocal[] {
+  let list: SavedLocal[] = [];
   try {
-    const raw = localStorage.getItem(SAVE_KEY);
-    if (!raw) return null;
-    const data = JSON.parse(raw) as RoomData;
-    return data?.game && data.phase === 'playing' ? data : null;
+    const raw: unknown = JSON.parse(localStorage.getItem(SAVES_KEY) ?? '[]');
+    if (Array.isArray(raw)) list = raw.filter((e): e is SavedLocal => !!e && typeof e.id === 'string' && unfinished(e.data));
+    // Carry over the single game an earlier version of the app kept.
+    const old = localStorage.getItem(OLD_SAVE_KEY);
+    if (old) {
+      const data = JSON.parse(old) as RoomData;
+      localStorage.removeItem(OLD_SAVE_KEY);
+      if (unfinished(data)) {
+        list.unshift({ id: `old-${data.createdAt ?? 0}`, data });
+        writeSaves(list);
+      }
+    }
   } catch {
-    return null;
+    /* unreadable or blocked storage: no saved games */
+  }
+  return list;
+}
+
+function writeSaves(list: SavedLocal[]): void {
+  try {
+    localStorage.setItem(SAVES_KEY, JSON.stringify(list.slice(0, MAX_LOCAL_SAVES)));
+  } catch {
+    // storage full or blocked: the game still works, it just can't be resumed
   }
 }
 
-export function clearSavedLocal(): void {
-  try {
-    localStorage.removeItem(SAVE_KEY);
-  } catch {
-    // storage may be blocked (private mode); nothing to clear
-  }
+/** Every unfinished game kept on this device, most recently played first. */
+export function loadSavedLocals(): SavedLocal[] {
+  return readSaves().sort((a, b) => (b.data.lastMoveAt ?? 0) - (a.data.lastMoveAt ?? 0));
 }
+
+export function loadSavedLocal(id: string): RoomData | null {
+  return readSaves().find((e) => e.id === id)?.data ?? null;
+}
+
+export function clearSavedLocal(id: string): void {
+  writeSaves(readSaves().filter((e) => e.id !== id));
+}
+
+function storeSavedLocal(id: string, data: RoomData): void {
+  if (!unfinished(data)) return clearSavedLocal(id);
+  writeSaves([{ id, data }, ...readSaves().filter((e) => e.id !== id)]);
+}
+
+const newSaveId = (): string => `${Date.now().toString(36)}-${Math.floor(Math.random() * 1e6).toString(36)}`;
 
 export type Status = 'connecting' | 'open' | 'closed';
 
@@ -119,19 +158,22 @@ export class LocalTransport implements Transport {
   private viewSeat = 0;
   private bots: number[];
   private botTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Which saved game on this device this is (each game has its own, so a new game never overwrites an old one). */
+  private saveId: string;
 
   constructor(
     { players, individual = false }: { players: PlayerCount; individual?: boolean },
     private events: Events,
-    saved?: RoomData | null,
+    saved?: SavedLocal | null,
     vs?: VsComputer,
   ) {
     // ?seed=123 makes the shuffles repeatable (used by the browser tests; harmless otherwise).
     let seed = Number(new URLSearchParams(location.search).get('seed'));
     const deps = Number.isInteger(seed) && seed > 0 ? { ...defaultDeps, randomSeed: () => seed++ } : undefined;
     // 'async' here only means "may look through the discard pile", which suits a shared screen.
+    this.saveId = saved?.id ?? newSaveId();
     if (saved) {
-      this.room = new Room(saved, deps ?? defaultDeps);
+      this.room = new Room(saved.data, deps ?? defaultDeps);
     } else {
       const bots = vs ? Array.from({ length: players - 1 }, (_, i) => i + 1) : undefined;
       const settings = { players, mode: 'async' as const, targetScore: 5000, ...(individual ? { individual } : {}), ...(vs ? { bots, botLevel: vs.level } : {}) };
@@ -184,12 +226,7 @@ export class LocalTransport implements Transport {
   }
 
   private save(): void {
-    if (this.room.data.phase !== 'playing') return clearSavedLocal();
-    try {
-      localStorage.setItem(SAVE_KEY, JSON.stringify(this.room.data));
-    } catch {
-      // storage full or blocked: the game still works, it just can't be resumed
-    }
+    storeSavedLocal(this.saveId, this.room.data);
   }
 
   private emit(): void {
