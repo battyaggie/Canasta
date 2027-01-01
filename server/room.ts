@@ -117,7 +117,10 @@ export class Room {
   }
 
   private newDeal(): void {
-    const cfg = defaultConfig(this.data.settings.players, { targetScore: this.data.settings.targetScore });
+    const cfg = defaultConfig(this.data.settings.players, {
+      targetScore: this.data.settings.targetScore,
+      ...(this.data.settings.individual ? { individual: true } : {}),
+    });
     this.data.game = newGame(cfg, this.deps.randomSeed());
     this.data.phase = 'playing';
     this.data.lastMoveAt = this.deps.now();

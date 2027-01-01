@@ -347,3 +347,33 @@ html.xr { font-size: 20px; }
 
 /* "At the 3D table, show me as": on its own line under the name. */
 .figure-choice { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+
+/* "Your turn!": flashes in the middle of the screen when your turn begins, then fades. Taps go straight through it. */
+.turn-flash { position: fixed; inset: 0; z-index: 25; display: flex; align-items: center; justify-content: center; pointer-events: none; animation: turn-flash 2.3s ease-out both; }
+.turn-flash span { padding: 0.35em 0.9em; border-radius: 0.4em; background: var(--accent); color: var(--accent-text); font-size: clamp(2.4rem, 9vw, 4.6rem); font-weight: 800; border: 4px solid #fff; box-shadow: 0 8px 40px rgba(0,0,0,0.6); }
+@keyframes turn-flash {
+  0% { opacity: 0; transform: scale(0.7); }
+  10%, 26% { opacity: 1; transform: scale(1.06); }
+  36% { opacity: 0.35; transform: scale(1); }
+  48%, 75% { opacity: 1; transform: scale(1.03); }
+  100% { opacity: 0; transform: scale(1); }
+}
+@media (prefers-reduced-motion: reduce) { .turn-flash { animation: none; } }
+
+/* Three or four players, each for themselves: the others side by side above, the piles and my melds below. */
+.table.multi { grid-template-columns: minmax(150px, 190px) 1fr; }
+.table.multi .others { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
+.table.multi .others .side { min-height: 90px; }
+.dialog.wide { max-width: 620px; }
+.dialog.wide .scores th { overflow-wrap: anywhere; }
+@media (max-width: 760px) {
+  .table.multi { grid-template-columns: 1fr; }
+  .table.multi .others { grid-template-columns: 1fr; gap: 6px; }
+  .table.multi .others .side { min-height: 0; }
+  .dialog.wide .scores { font-size: 0.85rem; }
+  .dialog.wide .scores th, .dialog.wide .scores td { padding: 4px; }
+}
+
+/* Messages never block a tap on the cards beneath them. At the 3D table they appear in the scene itself; this copy is only for screen readers. */
+.toast { pointer-events: none; }
+.toast.on-table { opacity: 0; }

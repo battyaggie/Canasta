@@ -64,7 +64,9 @@ try {
   await page.locator('#hand .card').nth(0).click();
   await page.locator('#hand .card').nth(firstTwoDifferent[0]![1]).click();
   await page.click('#stage');
-  check(/one rank/.test(await page.locator('.toast').innerText()), 'mixing ranks in one meld is refused');
+  check((await page.locator('.staged-meld').count()) === 2, 'cards of two ranks are set aside as two melds');
+  await page.click('#meld');
+  check(/at least 3 cards/.test(await page.locator('.toast').innerText()), 'melds that are too short are refused with a clear message');
   await page.click('#clear');
 
   // A real meld: three aces for 60 points.

@@ -5,7 +5,7 @@
 
 import type { ClientMsg, ServerMsg } from '../shared/protocol.js';
 import { Room, RoomError, defaultDeps, type RoomData } from '../server/room.js';
-import { botAction, describeBotAction } from '../engine/src/index.js';
+import { type PlayerCount, botAction, describeBotAction } from '../engine/src/index.js';
 
 const SAVE_KEY = 'canasta.local.save';
 
@@ -112,7 +112,7 @@ function botDelay(): number {
 /**
  * Pass & play: one device, everyone takes turns. The seat on screen is always the player whose turn it is.
  * Against the computer: you always sit in seat 1, the other seats are computer players
- * (4 players: seat 3 is your computer partner), and the screen stays on your seat.
+ * (4 players in teams: seat 3 is your computer partner), and the screen stays on your seat.
  */
 export class LocalTransport implements Transport {
   private room: Room;
@@ -121,7 +121,7 @@ export class LocalTransport implements Transport {
   private botTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(
-    players: 2 | 4,
+    { players, individual = false }: { players: PlayerCount; individual?: boolean },
     private events: Events,
     saved?: RoomData | null,
     vs?: VsComputer,
@@ -134,9 +134,9 @@ export class LocalTransport implements Transport {
       this.room = new Room(saved, deps ?? defaultDeps);
     } else {
       const bots = vs ? Array.from({ length: players - 1 }, (_, i) => i + 1) : undefined;
-      const settings = { players, mode: 'async' as const, targetScore: 5000, ...(vs ? { bots, botLevel: vs.level } : {}) };
+      const settings = { players, mode: 'async' as const, targetScore: 5000, ...(individual ? { individual } : {}), ...(vs ? { bots, botLevel: vs.level } : {}) };
       this.room = Room.create('LOCAL', settings, deps);
-      for (let i = 0; i < players; i++) this.room.join(vs ? computerSeatName(players, i, vs.name) : `Player ${i + 1}`, undefined);
+      for (let i = 0; i < players; i++) this.room.join(vs ? computerSeatName(players, i, vs.name, individual) : `Player ${i + 1}`, undefined);
       this.room.start(0);
     }
     this.bots = this.room.data.settings.bots ?? [];
@@ -224,8 +224,9 @@ export class LocalTransport implements Transport {
   }
 }
 
-function computerSeatName(players: 2 | 4, seat: number, name?: string): string {
+function computerSeatName(players: PlayerCount, seat: number, name?: string, individual = false): string {
   if (seat === 0) return name?.trim() || 'You';
   if (players === 2) return 'Computer';
+  if (players === 3 || individual) return `Computer ${seat}`;
   return seat === 2 ? 'Partner' : `Computer ${seat === 1 ? 1 : 2}`;
 }

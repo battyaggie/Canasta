@@ -272,7 +272,7 @@ describe('Worker routes', () => {
 
   it('rejects bad settings and unknown rooms and routes', async () => {
     const e = env();
-    assert.equal((await call(e, '/api/create', { method: 'POST', body: '{"players":3,"mode":"live"}' })).status, 400);
+    assert.equal((await call(e, '/api/create', { method: 'POST', body: '{"players":5,"mode":"live"}' })).status, 400);
     assert.equal((await call(e, '/api/create', { method: 'POST', body: 'nope' })).status, 400);
     assert.equal((await call(e, '/api/room/ZZZZ')).status, 404);
     assert.equal((await call(e, '/api/other')).status, 404);

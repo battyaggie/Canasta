@@ -214,7 +214,7 @@ export class GameRoom {
         phase: room.data.phase,
         seatsTaken: room.data.seats.length,
         seats: room.data.seats.map((s, i) => ({ name: s.name, connected: connected[i] === true })),
-        scores: g ? [g.scores[0], g.scores[1]] : null,
+        scores: g ? [...g.scores] : null,
         handNumber: g ? g.handNumber : null,
         lastMoveAt: room.data.lastMoveAt,
       };

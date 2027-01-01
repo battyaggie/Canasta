@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Online Canasta for 2 or 4 players, live or turn-based. Cloudflare Durable Objects + a plain TypeScript web client.",
+  "description": "Online Canasta for 2 to 4 players, live or turn-based. Cloudflare Durable Objects + a plain TypeScript web client.",
   "scripts": {
     "test": "tsx --test engine/test/*.test.ts server/test/*.test.ts web/test/*.test.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json",
@@ -11,7 +11,7 @@
     "dev": "npm run build:web && wrangler dev",
     "deploy": "npm run build:web && wrangler deploy",
     "local": "npm run build:web && node scripts/serve-local.mjs",
-    "e2e": "npm run build:web && tsx web/e2e/passplay.e2e.ts && tsx web/e2e/online.e2e.ts && tsx web/e2e/voice.e2e.ts"
+    "e2e": "npm run build:web && tsx web/e2e/passplay.e2e.ts && tsx web/e2e/online.e2e.ts && tsx web/e2e/voice.e2e.ts && tsx web/e2e/melds.e2e.ts"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
