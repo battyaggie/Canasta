@@ -17,7 +17,8 @@ import {
   startNextHand,
   viewFor,
 } from '../engine/src/index.js';
-import type { Figure, Phase, RoomInfo, RoomSettings } from '../shared/protocol.js';
+import type { Figure } from '../shared/people.js';
+import type { Phase, RoomInfo, RoomSettings } from '../shared/protocol.js';
 
 export class RoomError extends Error {
   constructor(message: string) {

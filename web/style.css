@@ -345,8 +345,15 @@ html.xr { font-size: 20px; }
   background: #2f8fe0; color: #fff; font-size: 0.85rem; text-align: center; pointer-events: none;
 }
 
-/* "At the 3D table, show me as": on its own line under the name. */
-.figure-choice { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+/* "At the 3D table you are": under the name; opens to pictures of the people to choose from. */
+.figure-choice { margin-top: 10px; }
+.figure-choice summary { display: flex; align-items: center; gap: 10px; min-height: 44px; cursor: pointer; list-style: none; }
+.figure-choice summary::-webkit-details-marker { display: none; }
+.figure-choice summary .change { text-decoration: underline; }
+.figure-choice img { border-radius: 8px; object-fit: cover; }
+.people { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 8px; margin: 10px 0; }
+.people button { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 6px 4px; font-size: 0.9rem; }
+.people button[aria-pressed="true"] { border: 3px solid var(--accent); }
 
 /* "Your turn!": flashes in the middle of the screen when your turn begins, then fades. Taps go straight through it. */
 .turn-flash { position: fixed; inset: 0; z-index: 25; display: flex; align-items: center; justify-content: center; pointer-events: none; animation: turn-flash 2.3s ease-out both; }

@@ -1,32 +1,22 @@
-// Ready-made people for the 3D table (Quaternius, CC0: see web/avatars/README.md), posed in code.
-// The models stand in a T-pose; every frame we put them back to that pose and bend the bones so they
+// Ready-made people for the 3D table (Microsoft Rocketbox, MIT: see web/avatars/README.md), posed in code.
+// The models stand with their arms down; every frame we put them back to that pose and bend the bones so they
 // sit on their chair with their hands at the table, lean in on their turn and reach for the stock or pile.
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
+import type { PersonId } from '../../shared/people.js';
 
-export type Build = 'man' | 'woman';
+const cache = new Map<PersonId, Promise<THREE.Object3D>>();
 
-const cache = new Map<Build, Promise<THREE.Object3D>>();
-
-function load(build: Build): Promise<THREE.Object3D> {
-  let p = cache.get(build);
+function load(id: PersonId): Promise<THREE.Object3D> {
+  let p = cache.get(id);
   if (!p) {
-    p = new GLTFLoader().loadAsync(`/avatars/${build}.glb`).then((g) => g.scene);
+    p = new GLTFLoader().loadAsync(`/avatars/${id}.glb`).then((g) => g.scene);
     // A failed load (offline, say) may be retried next time.
-    p.catch(() => cache.delete(build));
-    cache.set(build, p);
+    p.catch(() => cache.delete(id));
+    cache.set(id, p);
   }
   return p;
-}
-
-export interface Look {
-  build: Build;
-  /** Multiplies the light skin texture. */
-  skin: number;
-  hair: number;
-  /** Multiplies the outfit texture, so each seat wears a different colour. */
-  outfit: number;
 }
 
 const X = new THREE.Vector3(1, 0, 0);
@@ -39,7 +29,7 @@ export class Person {
   private rest = new Map<THREE.Bone, THREE.Quaternion>();
   private ankleY = 0.08;
 
-  constructor(model: THREE.Object3D, look: Look) {
+  constructor(model: THREE.Object3D) {
     this.root.add(model);
     model.traverse((o) => {
       const bone = o as THREE.Bone;
@@ -52,11 +42,8 @@ export class Person {
         // Bounds come from the standing pose, so don't let three.js cull a seated person by mistake.
         mesh.frustumCulled = false;
         mesh.userData.avatarPart = true;
-        const mat = (mesh.material as THREE.MeshStandardMaterial).clone();
-        if (/Hair/.test(mat.name)) mat.color.setHex(look.hair);
-        else if (/Regular/.test(mat.name)) mat.color.setHex(look.skin);
-        else if (/Peasant/.test(mat.name)) mat.color.setHex(look.outfit);
-        mesh.material = mat;
+        // Each seat's own copy: a player who is away is drawn see-through.
+        mesh.material = (mesh.material as THREE.MeshStandardMaterial).clone();
       }
     });
     // Sit down: hips just above the seat (0.47 m), a little back from the table.
@@ -67,8 +54,8 @@ export class Person {
     this.root.updateMatrixWorld(true);
   }
 
-  static async create(look: Look): Promise<Person> {
-    return new Person(cloneSkinned(await load(look.build)), look);
+  static async create(id: PersonId): Promise<Person> {
+    return new Person(cloneSkinned(await load(id)));
   }
 
   private bone(name: string): THREE.Bone {

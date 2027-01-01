@@ -24,9 +24,11 @@ cpSync('node_modules/three/LICENSE', 'dist/public/vendor/three/LICENSE.txt');
 for (const f of ['loaders/GLTFLoader.js', 'utils/BufferGeometryUtils.js', 'utils/SkeletonUtils.js']) {
   cpSync(`node_modules/three/examples/jsm/${f}`, `dist/public/vendor/three/addons/${f}`);
 }
-// The people at the 3D table (about 3 MB). Not in the offline list below: they load the first time someone
+// The people at the 3D table (about 1 MB each; only those at the table are loaded). Not in the offline list below: they load the first time someone
 // opens the 3D table, and the service worker keeps them from then on.
 cpSync('web/avatars', 'dist/public/avatars', { recursive: true });
+// Their small pictures on the start page are kept offline like the rest of the app.
+cpSync('web/portraits', 'dist/public/portraits', { recursive: true });
 
 // The service worker caches every file of the app. Its name changes whenever any file changes,
 // which is how phones learn that a new version is available.

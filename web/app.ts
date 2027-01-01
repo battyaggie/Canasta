@@ -15,7 +15,8 @@ import {
   sideOf,
   sumPoints,
 } from '../engine/src/index.js';
-import type { ClientMsg, Figure, Mode, RoomInfo, RoomSummary, ServerMsg } from '../shared/protocol.js';
+import { PEOPLE, isFigure, type Figure } from '../shared/people.js';
+import type { ClientMsg, Mode, RoomInfo, RoomSummary, ServerMsg } from '../shared/protocol.js';
 import { cardBack, cardEl, cardLabel, handGroup, sortHand } from './cardview.js';
 import { h } from './dom.js';
 import { shortMeld, splitIntoMelds } from './meldbuild.js';
@@ -75,7 +76,7 @@ const host3d = h('div', { class: 'three-host', id: 'three-host' });
 
 const form = {
   name: safeGet('canasta.name') ?? '',
-  figure: (safeGet('canasta.figure') === 'woman' ? 'woman' : safeGet('canasta.figure') === 'man' ? 'man' : '') as Figure | '',
+  figure: ((f) => (isFigure(f) ? f : ''))(safeGet('canasta.figure')) as Figure | '',
   players: '2',
   mode: 'live' as Mode,
   target: '5000',
@@ -769,6 +770,45 @@ function renderUnfinished(tables: string[]): HTMLElement | null {
 /** A saved game on this device whose "Delete" was tapped once. */
 let confirmDelete: string | null = null;
 
+/** "At the 3D table you are": opens to a picture of each person; tapping one chooses it and closes the list. */
+function figureChoice(): HTMLElement {
+  const fill = (box: HTMLElement) => {
+    const person = PEOPLE.find((p) => p.id === form.figure);
+    const choose = (figure: Figure | '') => {
+      form.figure = figure;
+      safeSet('canasta.figure', figure);
+      box.removeAttribute('open');
+      fill(box);
+      box.querySelector('summary')?.focus();
+    };
+    box.replaceChildren(
+      h(
+        'summary',
+        {},
+        person ? h('img', { src: `/portraits/${person.id}.jpg`, alt: '', width: '56', height: '56' }) : null,
+        h('span', {}, 'At the 3D table you are: ', h('b', {}, person?.label ?? (form.figure === 'man' ? 'a man' : form.figure === 'woman' ? 'a woman' : 'not chosen yet'))),
+        h('span', { class: 'change' }, person ? 'Change' : 'Choose'),
+      ),
+      h(
+        'div',
+        { class: 'people' },
+        ...PEOPLE.map((p) =>
+          h(
+            'button',
+            { type: 'button', 'data-person': p.id, 'aria-pressed': String(p.id === form.figure), onclick: () => choose(p.id) },
+            h('img', { src: `/portraits/${p.id}.jpg`, loading: 'lazy', alt: '', width: '96', height: '96' }),
+            p.label,
+          ),
+        ),
+      ),
+      h('button', { type: 'button', class: 'small-btn', onclick: () => choose('') }, 'Let the game pick'),
+    );
+  };
+  const box = h('details', { class: 'figure-choice', id: 'figure' });
+  fill(box);
+  return box;
+}
+
 function renderHome(): HTMLElement {
   const params = new URLSearchParams(location.search);
   const linkCode = (params.get('room') ?? '').toUpperCase();
@@ -843,19 +883,7 @@ function renderHome(): HTMLElement {
       { class: 'panel' },
       h('h2', {}, 'Your name'),
       nameInput,
-      h(
-        'label',
-        { class: 'figure-choice' },
-        'At the 3D table, show me as: ',
-        select('figure', form.figure, (v) => {
-          form.figure = v === 'man' || v === 'woman' ? v : '';
-          safeSet('canasta.figure', form.figure);
-        }, [
-          ['', 'Not chosen'],
-          ['woman', 'A woman'],
-          ['man', 'A man'],
-        ]),
-      ),
+      figureChoice(),
     ),
 
     h(
