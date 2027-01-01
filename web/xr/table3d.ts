@@ -4,8 +4,8 @@
 // goes through the same checks as on a phone.
 import * as THREE from 'three';
 import { ALL_CARDS, isCanasta, isNaturalCanasta, isPartnership, isWild, sideCount, sideOf, type Meld, type MeldPlay, type PlayerView } from '../../engine/src/index.js';
-import { Person, type Look } from './people.js';
-import type { Figure } from '../../shared/protocol.js';
+import { Person } from './people.js';
+import { seatPeople, type Figure, type PersonId } from '../../shared/people.js';
 import { handGroup } from '../cardview.js';
 import { CARD_H, CARD_W, cardBack, cardFace, disposeObject, textPanel } from './text.js';
 
@@ -13,7 +13,7 @@ export interface TableModel {
   view: PlayerView;
   seatNames: string[];
   seatOnline: boolean[];
-  /** The figure each player chose for the 3D table (a man or a woman), if they chose one. */
+  /** The figure each player chose for the 3D table , if they chose one. */
   seatFigures?: (Figure | undefined)[];
   /** Hand already sorted the way the 2D app shows it, without staged cards. */
   hand: number[];
@@ -116,7 +116,7 @@ interface AvatarParts {
   /** The ready-made person, once its model has loaded; until then (or if it can't load) the simple figure shows. */
   person: Person | null;
   /** Which model this seat shows: the player's own choice, or the seat's default. */
-  build: Figure;
+  who: PersonId;
   /** The simple figure's parts, hidden once the person is there. */
   simple: THREE.Object3D[];
   online: boolean;
@@ -124,12 +124,12 @@ interface AvatarParts {
   holderY: number;
 }
 
-/** A look for each seat: shirt, skin and hair, so the players are easy to tell apart. */
-const LOOKS: ({ shirt: number; skin: number; hair: number; long: boolean } & { person: Look })[] = [
-  { shirt: 0x3d7bd9, skin: 0xf1c9a5, hair: 0x5a3a22, long: false, person: { build: 'man', skin: 0xf8e6d8, hair: 0x6b4a2e, outfit: 0xb4c8ff } },
-  { shirt: 0xc8553d, skin: 0xe0ac85, hair: 0xb8b8b8, long: true, person: { build: 'woman', skin: 0xf2dccc, hair: 0xd6d6d6, outfit: 0xffc4b4 } },
-  { shirt: 0x47a86b, skin: 0xc68d63, hair: 0x1f1a17, long: false, person: { build: 'man', skin: 0xb98a6a, hair: 0x2a2420, outfit: 0xc0ecc4 } },
-  { shirt: 0x8e4fc9, skin: 0xf3d2b8, hair: 0xc9963f, long: true, person: { build: 'woman', skin: 0xfff2e8, hair: 0xe0b060, outfit: 0xdcc4ff } },
+/** The simple figure's shirt, skin and hair for each seat, shown until the person has loaded. */
+const LOOKS: { shirt: number; skin: number; hair: number; long: boolean }[] = [
+  { shirt: 0x3d7bd9, skin: 0xf1c9a5, hair: 0x5a3a22, long: false },
+  { shirt: 0xc8553d, skin: 0xe0ac85, hair: 0xb8b8b8, long: true },
+  { shirt: 0x47a86b, skin: 0xc68d63, hair: 0x1f1a17, long: false },
+  { shirt: 0x8e4fc9, skin: 0xf3d2b8, hair: 0xc9963f, long: true },
 ];
 /** The players' card holder, in seat space: on the table in front of them, a hand resting on either side. */
 const HOLDER_Z = 0.28;
@@ -274,8 +274,8 @@ export class Table3D {
         return this.named.get(name)?.getWorldPosition(new THREE.Vector3()).toArray() ?? null;
       },
       presenting: () => this.renderer.xr.isPresenting,
-      /** Which figure (man or woman) each other seat shows, and whether the model has loaded. */
-      figures: () => [...this.avatars].map(([seat, av]) => ({ seat, build: av.build, loaded: !!av.person })),
+      /** Which person each other seat shows, and whether the model has loaded. */
+      figures: () => [...this.avatars].map(([seat, av]) => ({ seat, who: av.who, loaded: !!av.person })),
       /** What a click at this screen point would hit (tests). */
       at: (x: number, y: number) => {
         this.finishGlides();
@@ -864,22 +864,23 @@ export class Table3D {
     const v = m.view;
     const n = v.config.players;
     const keep = new Set<number>();
+    const people = seatPeople(Array.from({ length: n }, (_, seat) => m.seatFigures?.[seat]));
     this.holders.clear();
     for (let rel = 1; rel < n; rel++) {
       const seat = (v.you + rel) % n;
       keep.add(seat);
       let av = this.avatars.get(seat);
       const look = LOOKS[seat % LOOKS.length]!;
-      const build = m.seatFigures?.[seat] ?? look.person.build;
-      if (av && av.build !== build) {
-        // The player chose the other figure: seat a new one.
+      const who = people[seat]!;
+      if (av && av.who !== who) {
+        // The player chose someone else: seat the new one.
         this.tableRoot.remove(av.root);
         disposeObject(av.root);
         this.avatars.delete(seat);
         av = undefined;
       }
       if (!av) {
-        av = this.makeAvatar(look, build);
+        av = this.makeAvatar(look, who);
         this.avatars.set(seat, av);
         this.tableRoot.add(av.root);
       }
@@ -964,10 +965,10 @@ export class Table3D {
   }
 
   /** Swap the simple figure for the ready-made person once its model has loaded. */
-  private async addPerson(av: AvatarParts, look: Look): Promise<void> {
+  private async addPerson(av: AvatarParts): Promise<void> {
     let person: Person;
     try {
-      person = await Person.create(look);
+      person = await Person.create(av.who);
     } catch (e) {
       console.warn('3D table: keeping the simple figures, the people did not load', e);
       return;
@@ -979,7 +980,7 @@ export class Table3D {
     this.fadeAvatar(av);
   }
 
-  private makeAvatar(look: (typeof LOOKS)[number], build: Figure): AvatarParts {
+  private makeAvatar(look: (typeof LOOKS)[number], who: PersonId): AvatarParts {
     const root = new THREE.Group();
     const body = new THREE.Group();
     root.add(body);
@@ -1074,9 +1075,9 @@ export class Table3D {
     back.position.set(0, 0.72, -0.27);
     root.add(seat, back);
     const simple = root.children.filter((o) => o !== seat && o !== back);
-    const av: AvatarParts = { root, body, head, left, right, arms, elbows, eyes, mouth, nextBlink: Math.random() * 4, move: null, person: null, build, simple, online: true, holderY: HOLDER_FAR_Y };
+    const av: AvatarParts = { root, body, head, left, right, arms, elbows, eyes, mouth, nextBlink: Math.random() * 4, move: null, person: null, who, simple, online: true, holderY: HOLDER_FAR_Y };
     this.poseArms(av);
-    void this.addPerson(av, { ...look.person, build });
+    void this.addPerson(av);
     return av;
   }
 

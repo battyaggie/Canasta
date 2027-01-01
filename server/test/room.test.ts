@@ -39,6 +39,7 @@ describe('lobby', () => {
     room.join(undefined, mark.token, 'woman');
     assert.equal(room.info([true, true]).seats[0]?.figure, 'woman');
     assert.deepEqual(parseClientMsg('{"t":"hello","name":"A","figure":"woman"}'), { t: 'hello', token: undefined, name: 'A', figure: 'woman' });
+    assert.equal((parseClientMsg('{"t":"hello","figure":"man-6"}') as { figure?: string }).figure, 'man-6');
     assert.deepEqual(parseClientMsg('{"t":"hello","figure":"dragon"}'), { t: 'hello', token: undefined, name: undefined });
   });
 

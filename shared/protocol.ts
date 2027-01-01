@@ -3,6 +3,7 @@
 // validates the exact shape before any of it reaches the rules engine.
 
 import type { Action, MeldPlay, PlayerCount, PlayerView } from '../engine/src/index.js';
+import { isFigure, type Figure } from './people.js';
 
 export type Mode = 'live' | 'async';
 
@@ -19,11 +20,10 @@ export interface RoomSettings {
   botLevel?: 'easy' | 'normal';
 }
 
-/** How a player appears at the 3D table, as they chose it themselves. */
-export type Figure = 'man' | 'woman';
 
 export interface SeatInfo {
   name: string;
+  /** How the player appears at the 3D table, as they chose it themselves. */
   figure?: Figure;
   connected: boolean;
   /** This player has joined the voice chat (their microphone is on, or muted but listening). */
@@ -159,7 +159,7 @@ export function parseClientMsg(text: string): ClientMsg {
     case 'hello': {
       const token = typeof raw.token === 'string' && raw.token.length <= 100 ? raw.token : undefined;
       const name = typeof raw.name === 'string' ? raw.name : undefined;
-      const figure = raw.figure === 'man' || raw.figure === 'woman' ? raw.figure : undefined;
+      const figure = isFigure(raw.figure) ? raw.figure : undefined;
       const seat = Number.isInteger(raw.seat) && (raw.seat as number) >= 0 && (raw.seat as number) <= 3 ? (raw.seat as number) : undefined;
       return { t: 'hello', token, name, ...(figure ? { figure } : {}), ...(seat !== undefined ? { seat } : {}) };
     }
