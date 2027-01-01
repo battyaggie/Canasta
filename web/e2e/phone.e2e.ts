@@ -91,6 +91,9 @@ try {
     await page.tap('.topbar button:has-text("Leave")');
     check((await page.locator('#resume').count()) === 1, 'leaving keeps the game so it can be resumed');
     await page.tap('#discard-save');
+    check((await page.locator('#resume').count()) === 1, 'one tap on Delete does not throw the game away yet');
+    check(/Tap again/.test(await page.locator('#discard-save').innerText()), 'it asks for a second tap');
+    await page.tap('#discard-save');
     check((await page.locator('#resume').count()) === 0, 'the saved game can be thrown away');
     await context.close();
   }

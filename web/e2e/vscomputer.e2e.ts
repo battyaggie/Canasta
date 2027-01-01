@@ -47,7 +47,7 @@ try {
     if (players === 2) {
       await page.reload();
       await page.locator('#resume').waitFor();
-      check((await page.locator('.panel h2', { hasText: 'Unfinished game against the computer' }).count()) === 1, 'an unfinished game can be resumed after a reload');
+      check((await page.locator('#rejoin-panel .saved-title', { hasText: 'Your game against the computer' }).count()) === 1, 'an unfinished game can be resumed after a reload');
       await page.click('#resume');
       await eventually(handCount, (n) => n > 0, 'the resumed game shows our hand again');
       check((await page.locator('#ready').count()) === 0, 'still no cover screen after resuming');
