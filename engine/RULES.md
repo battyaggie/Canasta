@@ -1,6 +1,6 @@
 # Canasta rules engine: decisions and open questions
 
-A pure TypeScript engine for 2- and 4-player Canasta. No server, no UI, no
+A pure TypeScript engine for Canasta with 2, 3 or 4 players. No server, no UI, no
 dependencies: it takes a game state plus one player's action and returns the new
 state (or throws `IllegalMoveError`). The same engine can run in a Cloudflare
 Durable Object, a Supabase edge function, a Node server, or a browser.
@@ -19,6 +19,11 @@ npm run typecheck   # tsc on src/
 | Hand size | 11 | 15 |
 | Draw from stock | 1 | 1 |
 | Canastas needed to go out | 1 | 1 (Mark's house rule; the usual 2-player rule is 2) |
+
+With 3 players, and with 4 when `individual` is set, everyone is a side of their own, with their own melds and
+score: 13 cards each with 3 players, 11 with 4; everything else as in the 4-player column. `sides`, `scores` and
+`sideScores` have one entry per side (`sideCount(config)`). Games saved before this existed have no `individual`
+and stay partnerships.
 
 Shared: 108 cards; jokers and 2s wild; red 3s scored and replaced; black 3s block
 the pile and may only be melded when going out; canasta = 7+ cards (natural 500,
@@ -51,7 +56,7 @@ reduced to counts, so it is safe to send to a browser.
 10. **Going out with exactly one card and no canasta:** the discard is skipped
     (`skipDiscard`), as in the Britannica rules.
 11. **Initial meld in several steps:** the minimum must be met within a single
-    `meld` action. A concealed going-out waives the minimum.
+    `meld` action, which may hold several melds (the screen sorts the picked cards by rank: `web/meldbuild.ts`). A concealed going-out waives the minimum.
 12. **Looking through the discard pile** (confirmed by Mark): at a live online table only the
     top card is visible, as at a real table, and the server does not send the cards beneath it.
     Take-turns tables and pass & play may look through the whole pile, because remembering it

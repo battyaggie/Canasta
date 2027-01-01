@@ -16,8 +16,8 @@ export interface PlayerView {
   stockCount: number;
   pile: number[];
   pileFrozen: boolean;
-  sides: [SideState, SideState];
-  scores: [number, number];
+  sides: SideState[];
+  scores: number[];
   turn: TurnState;
   status: GameState['status'];
   handResult: HandResult | null;

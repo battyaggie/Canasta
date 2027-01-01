@@ -13,6 +13,7 @@ import {
   type RulesConfig,
   initialMeldMinimum,
   playersOfSide,
+  sideCount,
   sideOf,
 } from './config.js';
 import {
@@ -55,7 +56,8 @@ export interface HandResult {
   endedBy: 'wentOut' | 'stockExhausted';
   wentOutPlayer: number | null;
   concealed: boolean;
-  sideScores: [SideScore, SideScore];
+  /** One entry per side, like `sides` and `scores`. */
+  sideScores: SideScore[];
 }
 
 export interface GameState {
@@ -68,11 +70,12 @@ export interface GameState {
   pile: number[];
   pileFrozen: boolean;
   hands: number[][];
-  sides: [SideState, SideState];
+  /** One per side: 2 in partnerships, otherwise one per player. */
+  sides: SideState[];
   /** Cumulative scores per side, before the current hand is added. */
-  scores: [number, number];
+  scores: number[];
   /** Score each side had when the current hand started (sets the initial-meld minimum). */
-  scoresAtHandStart: [number, number];
+  scoresAtHandStart: number[];
   turn: TurnState;
   status: 'playing' | 'handOver' | 'gameOver';
   handResult: HandResult | null;
@@ -110,7 +113,7 @@ function layRedThree(s: GameState, side: number, id: number): void {
 
 function dealHand(
   config: RulesConfig,
-  scores: [number, number],
+  scores: number[],
   handNumber: number,
   dealer: number,
   seed: number,
@@ -129,10 +132,7 @@ function dealHand(
     pile: [],
     pileFrozen: false,
     hands,
-    sides: [
-      { melds: [], redThrees: [] },
-      { melds: [], redThrees: [] },
-    ],
+    sides: Array.from({ length: sideCount(config) }, () => ({ melds: [], redThrees: [] })),
     scores: [...scores],
     scoresAtHandStart: [...scores],
     turn: { player: (dealer + 1) % config.players, phase: 'draw', tookPile: false, sideHadMeldsAtStart: false },
@@ -170,7 +170,7 @@ function dealHand(
 }
 
 export function newGame(config: RulesConfig, seed: number = Math.floor(Math.random() * 2 ** 31)): GameState {
-  return dealHand(config, [0, 0], 1, 0, seed);
+  return dealHand(config, Array<number>(sideCount(config)).fill(0), 1, 0, seed);
 }
 
 export function startNextHand(state: GameState, seed: number = Math.floor(Math.random() * 2 ** 31)): GameState {
@@ -181,10 +181,10 @@ export function startNextHand(state: GameState, seed: number = Math.floor(Math.r
 
 // ---------------------------------------------------------------- scoring
 
-function scoreHand(s: GameState, wentOutPlayer: number | null, concealed: boolean): [SideScore, SideScore] {
+function scoreHand(s: GameState, wentOutPlayer: number | null, concealed: boolean): SideScore[] {
   const { config } = s;
   const out: SideScore[] = [];
-  for (let side = 0; side < 2; side++) {
+  for (let side = 0; side < s.sides.length; side++) {
     const st = s.sides[side]!;
     const hasMelded = st.melds.length > 0;
     const n = st.redThrees.length;
@@ -215,7 +215,7 @@ function scoreHand(s: GameState, wentOutPlayer: number | null, concealed: boolea
       total: red + canastaBonus + meldPoints + goOut - handPenalty,
     });
   }
-  return out as [SideScore, SideScore];
+  return out;
 }
 
 function endHand(
@@ -225,14 +225,15 @@ function endHand(
   concealed: boolean,
 ): void {
   const sideScores = scoreHand(s, wentOutPlayer, concealed);
-  s.scores = [s.scores[0] + sideScores[0].total, s.scores[1] + sideScores[1].total];
+  s.scores = s.scores.map((x, i) => x + sideScores[i]!.total);
   s.handResult = { endedBy, wentOutPlayer, concealed, sideScores };
   s.status = 'handOver';
   const target = s.config.targetScore;
-  const max = Math.max(s.scores[0], s.scores[1]);
-  if (max >= target && s.scores[0] !== s.scores[1]) {
+  const max = Math.max(...s.scores);
+  // A tie for first place plays on with another hand.
+  if (max >= target && s.scores.filter((x) => x === max).length === 1) {
     s.status = 'gameOver';
-    s.winner = s.scores[0] > s.scores[1] ? 0 : 1;
+    s.winner = s.scores.indexOf(max);
   }
 }
 

@@ -254,9 +254,21 @@ describe('untrusted input', () => {
     for (const text of bad) assert.throws(() => parseClientMsg(text), ProtocolError, text.slice(0, 60));
   });
 
+  it('a table for 3, and one for 4 each for themselves, start with one score per player', () => {
+    for (const settings of [{ players: 3 }, { players: 4, individual: true }] as const) {
+      const room = Room.create('ABCD', { mode: 'live', targetScore: 1500, ...settings }, deps());
+      for (let i = 0; i < settings.players; i++) room.join(`P${i}`, undefined);
+      room.start(0);
+      assert.equal(room.viewFor(2)!.scores.length, settings.players);
+      assert.equal(room.viewFor(2)!.sides.length, settings.players);
+    }
+  });
+
   it('validates room settings', () => {
     assert.deepEqual(parseSettings({ players: 4, mode: 'async' }), { players: 4, mode: 'async', targetScore: 5000 });
-    assert.throws(() => parseSettings({ players: 3, mode: 'live' }), ProtocolError);
+    assert.deepEqual(parseSettings({ players: 4, individual: true, mode: 'live' }), { players: 4, mode: 'live', targetScore: 5000, individual: true });
+    assert.deepEqual(parseSettings({ players: 3, individual: false, mode: 'live' }), { players: 3, mode: 'live', targetScore: 5000 });
+    assert.throws(() => parseSettings({ players: 5, mode: 'live' }), ProtocolError);
     assert.throws(() => parseSettings({ players: 2, mode: 'turbo' }), ProtocolError);
     assert.throws(() => parseSettings({ players: 2, mode: 'live', targetScore: 5 }), ProtocolError);
     assert.throws(() => parseSettings(null), ProtocolError);

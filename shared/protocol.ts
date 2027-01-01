@@ -2,12 +2,14 @@
 // Everything that arrives from a browser is untrusted, so parseClientMsg()
 // validates the exact shape before any of it reaches the rules engine.
 
-import type { Action, MeldPlay, PlayerView } from '../engine/src/index.js';
+import type { Action, MeldPlay, PlayerCount, PlayerView } from '../engine/src/index.js';
 
 export type Mode = 'live' | 'async';
 
 export interface RoomSettings {
-  players: 2 | 4;
+  players: PlayerCount;
+  /** 4 players, each for themselves (2 and 3 players always are). */
+  individual?: boolean;
   /** live: everyone is online; async: take your turn whenever, the game waits. */
   mode: Mode;
   targetScore: number;
@@ -37,8 +39,8 @@ export interface RoomSummary {
   seatsTaken: number;
   /** Who sits where, and whether they are at the table right now. */
   seats: { name: string; connected: boolean }[];
-  /** Points per side (side 0 = seats 0 and 2), or null before the first deal. */
-  scores: [number, number] | null;
+  /** Points per side (see sideOf in the engine), or null before the first deal. */
+  scores: number[] | null;
   handNumber: number | null;
   lastMoveAt: number | null;
 }
@@ -183,7 +185,7 @@ export function parseClientMsg(text: string): ClientMsg {
 export function parseSettings(raw: unknown): RoomSettings {
   if (!isObject(raw)) throw new ProtocolError('Missing settings');
   const players = raw.players;
-  if (players !== 2 && players !== 4) throw new ProtocolError('Players must be 2 or 4');
+  if (players !== 2 && players !== 3 && players !== 4) throw new ProtocolError('Players must be 2, 3 or 4');
   const mode = raw.mode;
   if (mode !== 'live' && mode !== 'async') throw new ProtocolError('Mode must be live or async');
   let targetScore = 5000;
@@ -193,5 +195,5 @@ export function parseSettings(raw: unknown): RoomSettings {
     }
     targetScore = raw.targetScore as number;
   }
-  return { players, mode, targetScore };
+  return { players, mode, targetScore, ...(players === 4 && raw.individual === true ? { individual: true } : {}) };
 }

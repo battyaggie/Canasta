@@ -129,6 +129,28 @@ try {
   check(/Take-turns game/.test(await host.page.locator('.lobby').innerText()), 'the lobby explains take-turns play');
   await host.page.screenshot({ path: `${SHOTS}/12-lobby-4p-async.png` });
 
+  // ---------------------------------------------------------------- 3 players, each for themselves
+  console.log('3-player live table');
+  const trio = [await player('tina'), await player('tom'), await player('tess')];
+  await trio[0]!.page.goto(base);
+  await trio[0]!.page.fill('#name', 'Tina');
+  await trio[0]!.page.selectOption('#players', '3');
+  await trio[0]!.page.click('#create');
+  await trio[0]!.page.locator('#table-code').waitFor();
+  const code3 = (await trio[0]!.page.locator('#table-code').innerText()).trim();
+  for (const [i, name] of [[1, 'Tom'], [2, 'Tess']] as const) {
+    await trio[i]!.page.goto(`${base}/?room=${code3}`);
+    await trio[i]!.page.fill('#name', name);
+    await trio[i]!.page.click('#join');
+    await trio[i]!.page.locator('#table-code').waitFor();
+  }
+  check((await trio[0]!.page.locator('.seat .tag.team').count()) === 0, 'no teams in the 3-player lobby');
+  await eventually(() => trio[0]!.page.locator('#start').isEnabled(), Boolean, 'the host can start with three players');
+  await trio[0]!.page.click('#start');
+  for (const t of trio) await eventually(() => t.page.locator('#hand .card').count(), (n) => n === 13, '13 cards dealt');
+  check((await trio[2]!.page.locator('.side').count()) === 3, 'everyone has their own melds and score');
+  check((await trio[1]!.page.locator('.turn-flash').count()) === 1 && (await trio[2]!.page.locator('.turn-flash').count()) === 0, '"Your turn!" flashes only for the player who starts');
+
   // Carl deliberately typed a wrong code, so the server's 404 is expected (Chromium logs every
   // failed request as a console error). Anything else is a genuine problem.
   const unexpected = errors.filter((e) => !(e.startsWith('carl') && /status of 404/.test(e)));

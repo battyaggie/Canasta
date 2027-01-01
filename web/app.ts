@@ -4,17 +4,21 @@ import {
   type MeldPlay,
   type PlayerView,
   cardPoints,
+  type PlayerCount,
   initialMeldMinimum,
   isCanasta,
   isNaturalCanasta,
+  isPartnership,
   isWild,
   playersOfSide,
+  sideCount,
   sideOf,
   sumPoints,
 } from '../engine/src/index.js';
 import type { ClientMsg, Figure, Mode, RoomInfo, RoomSummary, ServerMsg } from '../shared/protocol.js';
 import { cardBack, cardEl, cardLabel, handGroup, sortHand } from './cardview.js';
 import { h } from './dom.js';
+import { shortMeld, splitIntoMelds } from './meldbuild.js';
 import { LocalTransport, clearSavedLocal, loadSavedLocal, type Status, type Transport, WsTransport } from './transport.js';
 import { Voice } from './voice.js';
 import type { Table3D, TableActions, TableModel } from './xr/table3d.js';
@@ -179,13 +183,12 @@ function describeSaved(code: string, sum: RoomSummary | 'loading' | 'offline' | 
   if (sum.phase === 'lobby') bits.push('Not started yet');
   else if (sum.scores) {
     const fmt = (n: number) => n.toLocaleString('en');
-    if (sum.settings.players === 2 && known) {
-      const me = mine % 2;
-      bits.push(`Hand ${sum.handNumber}`, `You ${fmt(sum.scores[me as 0 | 1])}, ${others[0]} ${fmt(sum.scores[(1 - me) as 0 | 1])}`);
+    if (known && !isPartnership(sum.settings)) {
+      bits.push(`Hand ${sum.handNumber}`, sum.scores.map((n, i) => ({ n, i })).sort((a, b) => Number(b.i === mine) - Number(a.i === mine)).map(({ n, i }) => `${i === mine ? 'You' : sum.seats[i]?.name} ${fmt(n)}`).join(', '));
     } else if (known) {
       const me = mine % 2;
-      bits.push(`Hand ${sum.handNumber}`, `Your side ${fmt(sum.scores[me as 0 | 1])}, the others ${fmt(sum.scores[(1 - me) as 0 | 1])}`);
-    } else bits.push(`Hand ${sum.handNumber}`, `${fmt(sum.scores[0])} to ${fmt(sum.scores[1])}`);
+      bits.push(`Hand ${sum.handNumber}`, `Your side ${fmt(sum.scores[me]!)}, the others ${fmt(sum.scores[1 - me]!)}`);
+    } else bits.push(`Hand ${sum.handNumber}`, sum.scores.map(fmt).join(' to '));
   }
   if (sum.lastMoveAt) bits.push(`last played ${ago(sum.lastMoveAt)}`);
   const here = sum.seats.filter((s, i) => s.connected && (!known || i !== mine)).map((s) => s.name);
@@ -206,6 +209,7 @@ function showToast(text: string): void {
 }
 
 function resetGameState(): void {
+  turnFlash?.remove();
   you = -1;
   room = null;
   view = null;
@@ -258,6 +262,9 @@ function handleMessage(msg: ServerMsg): void {
   // Pass & play: hide the cards whenever the turn moves to someone else, and at the start of each hand.
   // Not against the computer: there is only one person at the screen.
   if (isLocal && !vsComputer() && view?.status === 'playing' && (previousSeat !== you || previousStatus !== 'playing')) covered = true;
+  // Tell the player when their turn begins (pass & play already says so on the hand-over screen).
+  const wasMine = previous?.status === 'playing' && previousSeat === you && previous.turn.player === you && previous.handNumber === view?.handNumber;
+  const turnBegins = view?.status === 'playing' && view.turn.player === you && !wasMine && (!isLocal || vsComputer());
   reconcileSelection();
   trackFresh(previous, previousSeat);
   const key = view ? `${view.handNumber}:${view.status}` : '';
@@ -266,6 +273,20 @@ function handleMessage(msg: ServerMsg): void {
     overlayOpen = view?.status === 'handOver' || view?.status === 'gameOver';
   }
   render();
+  if (turnBegins) flashYourTurn();
+  else if (view?.turn.player !== you || view.status !== 'playing') turnFlash?.remove();
+}
+
+let turnFlash: HTMLElement | null = null;
+
+/** A big "Your turn!" that flashes and fades by itself. It sits outside the page that render() rebuilds, and never blocks a tap. */
+function flashYourTurn(): void {
+  turnFlash?.remove();
+  const el = h('div', { class: 'turn-flash', role: 'status' }, h('span', {}, 'Your turn!'));
+  turnFlash = el;
+  document.body.append(el);
+  window.setTimeout(() => el.remove(), 2400);
+  table3d?.flashTurn();
 }
 
 /** Remember which cards just came into my hand, so the hand can point them out. */
@@ -289,7 +310,7 @@ function reconcileSelection(): void {
   if (!staged.every((p) => p.cardIds.every((id) => mine.has(id)))) staged = [];
   // The chosen meld only stays chosen while it is still my turn to play.
   const myPlay = !!view && view.status === 'playing' && view.turn.player === you && view.turn.phase === 'play';
-  const side = view ? view.sides[sideOf(view.config, you) as 0 | 1] : null;
+  const side = view ? view.sides[sideOf(view.config, you)]! : null;
   if (!myPlay || !side?.melds.some((m) => m.rank === target)) target = null;
 }
 
@@ -378,7 +399,7 @@ async function createTable(): Promise<void> {
     const res = await fetch('/api/create', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ players: Number(form.players), mode: form.mode, targetScore: Number(form.target) }),
+      body: JSON.stringify({ players: parseInt(form.players, 10), individual: form.players === '4i', mode: form.mode, targetScore: Number(form.target) }),
     });
     const body = (await res.json()) as { code?: string; error?: string };
     if (!res.ok || !body.code) {
@@ -392,12 +413,12 @@ async function createTable(): Promise<void> {
   }
 }
 
-function startLocal(players: 2 | 4, resume = false, vsComp = false): void {
+function startLocal(players: PlayerCount, { resume = false, vsComp = false, individual = false } = {}): void {
   const saved = resume ? loadSavedLocal() : null;
   isLocal = true;
   roomCode = 'LOCAL';
   const vs = vsComp ? { level: form.botLevel, name: form.name.trim() || undefined } : undefined;
-  openTransport((events) => new LocalTransport(saved?.settings.players ?? players, events, saved, vs));
+  openTransport((events) => new LocalTransport({ players, individual }, events, saved, vs));
   render();
 }
 
@@ -497,37 +518,48 @@ function rankOfSelection(ids: number[], meldRank?: MeldPlay['rank']): RankResult
   return { rank };
 }
 
+/** My side's melds on the table. */
+const myMelds = (): Meld[] => view?.sides[sideOf(view.config, you)]?.melds ?? [];
+
+/** Set the picked cards aside, ready to lay down: sorted into one meld per rank, or all for one meld on the table. */
 function stageSelection(rankOverride?: MeldPlay['rank']): boolean {
   const ids = [...selected];
   if (ids.length === 0) {
     showToast('Select some cards from your hand first.');
     return false;
   }
-  const result = rankOfSelection(ids, rankOverride);
-  if ('error' in result) {
-    showToast(result.error);
-    return false;
+  if (rankOverride) {
+    const result = rankOfSelection(ids, rankOverride);
+    if ('error' in result) {
+      showToast(result.error);
+      return false;
+    }
+    if (rankOverride !== result.rank) {
+      showToast(`Those cards don't match a meld of ${rankOverride}s.`);
+      return false;
+    }
+    const existing = staged.find((p) => p.rank === result.rank);
+    if (existing) existing.cardIds.push(...ids);
+    else staged.push({ rank: result.rank, cardIds: ids });
+  } else {
+    const result = splitIntoMelds(ids, staged, myMelds());
+    if ('error' in result) {
+      showToast(result.error);
+      return false;
+    }
+    staged = result.plays;
   }
-  if (rankOverride && rankOverride !== result.rank) {
-    showToast(`Those cards don't match a meld of ${rankOverride}s.`);
-    return false;
-  }
-  const existing = staged.find((p) => p.rank === result.rank);
-  if (existing) existing.cardIds.push(...ids);
-  else staged.push({ rank: result.rank, cardIds: ids });
   selected.clear();
   render();
   return true;
 }
 
 /** Tap a meld on the table. With cards already selected they are set aside for it; otherwise the meld is chosen, and cards tapped next go straight onto it. */
-function tapMeld(rank: MeldPlay['rank']): void {
-  if (selected.size > 0) {
-    stageSelection(rank);
-    return;
-  }
+function tapMeld(rank: MeldPlay['rank']): boolean {
+  if (selected.size > 0) return stageSelection(rank);
   target = target === rank ? null : rank;
   render();
+  return true;
 }
 
 /** A card tapped in the hand while a meld is chosen: add it to that meld straight away. */
@@ -541,8 +573,23 @@ function addToTarget(id: number): void {
 const stagedIds = (): Set<number> => new Set(staged.flatMap((p) => p.cardIds));
 
 function layDown(): void {
-  if (selected.size > 0 && !stageSelection()) return;
-  if (staged.length === 0) return showToast('Select cards and press Meld.');
+  if (!view) return;
+  const result = splitIntoMelds([...selected], staged, myMelds());
+  if ('error' in result) return showToast(result.error);
+  const plays = result.plays;
+  if (plays.length === 0) return showToast('Select cards and press Meld.');
+  // Too few cards of one rank: leave everything picked, so the missing card can simply be added.
+  const short = shortMeld(plays, myMelds());
+  if (short) return showToast(`A new meld needs at least 3 cards, and you have picked only ${short.cardIds.length} for ${rankText(short.rank)}.`);
+  staged = plays;
+  selected.clear();
+  // Not enough points yet for the first meld: keep these cards set aside, and the next ones are added to them.
+  // (With at most one card left over you may be going out, where no minimum applies: the rules decide.)
+  const ids = plays.flatMap((p) => p.cardIds);
+  const min = initialMeldMinimum(view.scores[sideOf(view.config, you)]!);
+  if (myMelds().length === 0 && sumPoints(ids) < min && view.myHand.length - ids.length > 1) {
+    return showToast(`${sumPoints(ids)} of the ${min} points so far. These cards are set aside: add another meld, or press Clear.`);
+  }
   send({ t: 'action', action: { type: 'meld', melds: staged } });
 }
 
@@ -582,8 +629,14 @@ function sideLabel(side: number): string {
   if (!view) return '';
   const cfg = view.config;
   const mine = side === sideOf(cfg, view.you);
-  if (cfg.players === 2) return mine ? 'You' : seatName(1 - view.you);
+  if (!isPartnership(cfg)) return mine ? 'You' : seatName(side);
   return mine ? 'Us' : 'Them';
+}
+
+/** Every side, mine first, then the others in the order they play after me. */
+function sidesInOrder(v: PlayerView): number[] {
+  const n = sideCount(v.config);
+  return Array.from({ length: n }, (_, i) => (sideOf(v.config, v.you) + i) % n);
 }
 
 function sideNames(side: number): string {
@@ -730,6 +783,8 @@ function renderHome(): HTMLElement {
         h('label', { for: 'players' }, 'Players'),
         select('players', form.players, (v) => (form.players = v), [
           ['2', '2 players (each for themselves)'],
+          ['3', '3 players (each for themselves)'],
+          ['4i', '4 players (each for themselves)'],
           ['4', '4 players (two partnerships)'],
         ]),
       ),
@@ -781,11 +836,11 @@ function renderHome(): HTMLElement {
         'section',
         { class: 'panel' },
         h('h2', {}, saved.settings.bots?.length ? 'Unfinished game against the computer' : 'Unfinished pass & play game'),
-        h('p', { class: 'muted' }, `${saved.settings.players} players · hand ${g.handNumber} · score ${g.scores[0]} to ${g.scores[1]}`),
+        h('p', { class: 'muted' }, `${saved.settings.players} players · hand ${g.handNumber} · score ${g.scores.join(' to ')}`),
         h(
           'div',
           { class: 'row buttons' },
-          h('button', { id: 'resume', class: 'primary', onclick: () => startLocal(saved.settings.players, true) }, 'Resume'),
+          h('button', { id: 'resume', class: 'primary', onclick: () => startLocal(saved.settings.players, { resume: true }) }, 'Resume'),
           h('button', { id: 'discard-save', onclick: () => (clearSavedLocal(), render()) }, 'Discard it'),
         ),
       );
@@ -799,14 +854,16 @@ function renderHome(): HTMLElement {
         'div',
         { class: 'row buttons' },
         h('button', { id: 'local2', onclick: () => startLocal(2) }, '2 players'),
-        h('button', { id: 'local4', onclick: () => startLocal(4) }, '4 players'),
+        h('button', { id: 'local3', onclick: () => startLocal(3) }, '3 players'),
+        h('button', { id: 'local4i', onclick: () => startLocal(4, { individual: true }) }, '4 players, each alone'),
+        h('button', { id: 'local4', onclick: () => startLocal(4) }, '4 players in teams'),
       ),
     ),
     h(
       'section',
       { class: 'panel' },
       h('h2', {}, 'Play against the computer'),
-      h('p', { class: 'muted' }, 'On your own: against one computer player, or with a computer partner against two. No internet needed.'),
+      h('p', { class: 'muted' }, 'On your own: against one, two or three computer players, or with a computer partner against two. No internet needed.'),
       h(
         'label',
         {},
@@ -819,8 +876,10 @@ function renderHome(): HTMLElement {
       h(
         'div',
         { class: 'row buttons' },
-        h('button', { id: 'vs2', onclick: () => startLocal(2, false, true) }, 'You against the computer'),
-        h('button', { id: 'vs4', onclick: () => startLocal(4, false, true) }, 'You and a partner against two'),
+        h('button', { id: 'vs2', onclick: () => startLocal(2, { vsComp: true }) }, 'You against the computer'),
+        h('button', { id: 'vs3', onclick: () => startLocal(3, { vsComp: true }) }, '3 players, each alone'),
+        h('button', { id: 'vs4i', onclick: () => startLocal(4, { vsComp: true, individual: true }) }, '4 players, each alone'),
+        h('button', { id: 'vs4', onclick: () => startLocal(4, { vsComp: true }) }, 'You and a partner against two'),
       ),
     ),
 
@@ -832,7 +891,8 @@ function renderHome(): HTMLElement {
         'ul',
         {},
         h('li', {}, 'Two packs plus four jokers (108 cards). Jokers and 2s are wild. Red 3s score a bonus and are replaced at once.'),
-        h('li', {}, '4 players: partners sit opposite (seats 1 & 3 against 2 & 4). 11 cards each, draw one, discard one, one canasta to go out.'),
+        h('li', {}, '3 or 4 players, each for themselves: everyone has their own melds and score. 13 cards each with 3 players, 11 with 4. Draw one, discard one, one canasta to go out.'),
+        h('li', {}, '4 players in two partnerships: partners sit opposite (seats 1 & 3 against 2 & 4). 11 cards each, draw one, discard one, one canasta to go out.'),
         h('li', {}, '2 players: each for themselves. 15 cards each, draw one, discard one, one canasta to go out.'),
         h('li', {}, 'Your first meld must reach a minimum (50 points at the start, more as your score grows).'),
         h('li', {}, 'You may only take the discard pile once your side already has a meld on the table, and it is always optional.'),
@@ -881,7 +941,7 @@ function renderLobby(): HTMLElement {
 
   const seatRow = (seat: number) => {
     const s = info.seats[seat];
-    const team = players === 4 ? (seat % 2 === 0 ? 'Team 1' : 'Team 2') : '';
+    const team = isPartnership(info.settings) ? (seat % 2 === 0 ? 'Team 1' : 'Team 2') : '';
     return h(
       'li',
       { class: `${s ? 'seat taken' : 'seat'}${voice?.speaking.has(seat) ? ' speaking' : ''}`, 'data-seat': String(seat) },
@@ -907,10 +967,10 @@ function renderLobby(): HTMLElement {
       h(
         'p',
         { class: 'muted' },
-        `${players} players · ${info.settings.mode === 'live' ? 'Live' : 'Take turns'} · play to ${info.settings.targetScore.toLocaleString('en')}`,
+        `${players} players${players === 4 ? (info.settings.individual ? ', each for themselves' : ', two partnerships') : ''} · ${info.settings.mode === 'live' ? 'Live' : 'Take turns'} · play to ${info.settings.targetScore.toLocaleString('en')}`,
       ),
       h('ul', { class: 'seats' }, ...Array.from({ length: players }, (_, i) => seatRow(i))),
-      players === 4 ? h('p', { class: 'muted' }, 'Players 1 & 3 are partners, as are 2 & 4. Seats fill in the order people join.') : null,
+      isPartnership(info.settings) ? h('p', { class: 'muted' }, 'Players 1 & 3 are partners, as are 2 & 4. Seats fill in the order people join.') : null,
       info.settings.mode === 'async'
         ? h(
             'p',
@@ -964,7 +1024,7 @@ function meldEl(m: Meld, clickable: boolean): HTMLElement {
 
 function sidePanel(side: number, canAdd: boolean): HTMLElement {
   const v = view!;
-  const st = v.sides[side as 0 | 1];
+  const st = v.sides[side]!;
   return h(
     'section',
     { class: 'side', 'data-side': String(side) },
@@ -972,8 +1032,8 @@ function sidePanel(side: number, canAdd: boolean): HTMLElement {
       'header',
       {},
       h('strong', {}, sideLabel(side)),
-      v.config.players === 4 ? h('span', { class: 'muted small' }, sideNames(side)) : null,
-      h('span', { class: 'score' }, v.scores[side as 0 | 1].toLocaleString('en')),
+      isPartnership(v.config) ? h('span', { class: 'muted small' }, sideNames(side)) : null,
+      h('span', { class: 'score' }, v.scores[side]!.toLocaleString('en')),
     ),
     st.redThrees.length ? h('div', { class: 'red-threes' }, ...st.redThrees.map((id) => cardEl(id, { small: true }))) : null,
     h(
@@ -995,16 +1055,16 @@ function hintText(): string {
     return v.turn.phase === 'draw' ? `${who} is about to draw…` : `${who} is playing…`;
   }
   const mySide = sideOf(v.config, you);
-  const hasMeld = v.sides[mySide as 0 | 1].melds.length > 0;
+  const hasMeld = v.sides[mySide]!.melds.length > 0;
   if (v.turn.phase === 'draw') {
     const take = hasMeld ? ' or take the pile' : '';
     return `Your turn. Draw from the stock${take}.`;
   }
   if (target) return `Adding to ${rankText(target)}s: tap a card in your hand (same rank, a Joker or a 2). Tap the meld again to stop.`;
   if (!hasMeld) {
-    const min = initialMeldMinimum(v.scores[mySide as 0 | 1]);
+    const min = initialMeldMinimum(v.scores[mySide]!);
     const points = sumPoints([...stagedIds(), ...selected]);
-    return `Your first meld needs ${min} points. Selected so far: ${points}. Then discard one card.`;
+    return `Your first meld needs ${min} points (several melds count together). So far: ${points}.`;
   }
   return 'Meld what you can, then select one card and discard it to end your turn. To add to a meld, tap it, then tap your cards.';
 }
@@ -1015,7 +1075,7 @@ function renderActions(): HTMLElement {
   const draw = myTurn && v.turn.phase === 'draw';
   const play = myTurn && v.turn.phase === 'play';
   const mySide = sideOf(v.config, you);
-  const hasMeld = v.sides[mySide as 0 | 1].melds.length > 0;
+  const hasMeld = v.sides[mySide]!.melds.length > 0;
   const top = v.pile.length ? ALL_CARDS[v.pile[v.pile.length - 1]!]! : null;
   const canTake = draw && !!top && hasMeld && !isWild(top) && top.rank !== '3';
 
@@ -1030,7 +1090,7 @@ function renderActions(): HTMLElement {
     btn('Stage', 'stage', play && selected.size > 0, () => void stageSelection()),
     btn(staged.length ? `Meld (${staged.length})` : 'Meld', 'meld', play && (selected.size > 0 || staged.length > 0), layDown, play),
     btn('Discard', 'discard', play, discard, play),
-    play && v.myHand.length === 1 && !v.sides[mySide as 0 | 1].melds.some(isCanasta) ? btn('Skip discard', 'skip', true, () => send({ t: 'action', action: { type: 'skipDiscard' } })) : null,
+    play && v.myHand.length === 1 && !v.sides[mySide]!.melds.some(isCanasta) ? btn('Skip discard', 'skip', true, () => send({ t: 'action', action: { type: 'skipDiscard' } })) : null,
     btn('Clear', 'clear', selected.size > 0 || staged.length > 0 || target !== null, clearSelection),
   );
 }
@@ -1039,7 +1099,7 @@ function renderGame(): HTMLElement {
   const v = view!;
   const info = room!;
   const mySide = sideOf(v.config, you);
-  const theirSide = 1 - mySide;
+  const others = sidesInOrder(v).slice(1);
   const myTurn = v.turn.player === you && v.status === 'playing';
   const hiddenInHand = stagedIds();
   const hand = sortHand(v.myHand.filter((id) => !hiddenInHand.has(id)));
@@ -1048,7 +1108,7 @@ function renderGame(): HTMLElement {
   const seatChip = (seat: number) => {
     const s = info.seats[seat];
     const turn = v.turn.player === seat && v.status === 'playing';
-    const partner = v.config.players === 4 && seat !== you && sideOf(v.config, seat) === mySide;
+    const partner = isPartnership(v.config) && seat !== you && sideOf(v.config, seat) === mySide;
     return h(
       'li',
       { class: `chip${turn ? ' turn' : ''}${seat === you ? ' me' : ''}${voice?.speaking.has(seat) ? ' speaking' : ''}`, 'data-seat': String(seat) },
@@ -1109,8 +1169,8 @@ function renderGame(): HTMLElement {
     h('ul', { class: 'chips' }, ...Array.from({ length: v.config.players }, (_, i) => seatChip(i))),
     h(
       'main',
-      { class: 'table' },
-      sidePanel(theirSide, false),
+      { class: `table${others.length > 1 ? ' multi' : ''}` },
+      others.length > 1 ? h('div', { class: 'others' }, ...others.map((s) => sidePanel(s, false))) : sidePanel(others[0]!, false),
       h(
         'section',
         { class: 'center' },
@@ -1158,13 +1218,12 @@ function renderGame(): HTMLElement {
 function renderOverlay(): HTMLElement | null {
   const v = view;
   if (!v || !overlayOpen) return null;
-  const mySide = sideOf(v.config, v.you);
   const result = v.handResult;
   const over = v.status === 'gameOver';
-  const order = [mySide, 1 - mySide] as const;
+  const order = sidesInOrder(v);
 
-  const row = (label: string, pick: (i: 0 | 1) => number | string) =>
-    h('tr', {}, h('th', {}, label), ...order.map((s) => h('td', {}, String(pick(s as 0 | 1)))));
+  const row = (label: string, pick: (i: number) => number | string) =>
+    h('tr', {}, h('th', {}, label), ...order.map((s) => h('td', {}, String(pick(s)))));
 
   const body = result
     ? h(
@@ -1174,19 +1233,19 @@ function renderOverlay(): HTMLElement | null {
         h(
           'tbody',
           {},
-          row('Red threes', (s) => result.sideScores[s].redThrees),
-          row('Canasta bonuses', (s) => result.sideScores[s].canastaBonus),
-          row('Cards melded', (s) => result.sideScores[s].meldPoints),
-          row('Going out', (s) => result.sideScores[s].goOutBonus),
-          row('Cards left in hand', (s) => -result.sideScores[s].handPenalty),
-          row('This hand', (s) => result.sideScores[s].total),
-          row('Game total', (s) => v.scores[s].toLocaleString('en')),
+          row('Red threes', (s) => result.sideScores[s]!.redThrees),
+          row('Canasta bonuses', (s) => result.sideScores[s]!.canastaBonus),
+          row('Cards melded', (s) => result.sideScores[s]!.meldPoints),
+          row('Going out', (s) => result.sideScores[s]!.goOutBonus),
+          row('Cards left in hand', (s) => -result.sideScores[s]!.handPenalty),
+          row('This hand', (s) => result.sideScores[s]!.total),
+          row('Game total', (s) => v.scores[s]!.toLocaleString('en')),
         ),
       )
     : h(
         'table',
         { class: 'scores' },
-        h('tbody', {}, ...order.map((s) => h('tr', {}, h('th', {}, sideLabel(s)), h('td', {}, v.scores[s as 0 | 1].toLocaleString('en'))))),
+        h('tbody', {}, ...order.map((s) => h('tr', {}, h('th', {}, sideLabel(s)), h('td', {}, v.scores[s]!.toLocaleString('en'))))),
       );
 
   const title = overlayTitle(v);
@@ -1195,7 +1254,7 @@ function renderOverlay(): HTMLElement | null {
     { class: 'overlay', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Scores' },
     h(
       'div',
-      { class: 'dialog' },
+      { class: `dialog${order.length > 2 ? ' wide' : ''}` },
       h('h2', { id: 'overlay-title' }, title),
       body,
       h(
@@ -1215,10 +1274,10 @@ function overlayTitle(v: PlayerView): string {
   const over = v.status === 'gameOver';
   return over
     ? v.winner === mySide
-      ? v.config.players === 2
+      ? !isPartnership(v.config)
         ? 'You win!'
         : 'Your side wins!'
-      : `${sideNames(v.winner ?? 0)} win${v.config.players === 2 ? 's' : ''}`
+      : `${sideNames(v.winner ?? 0)} win${isPartnership(v.config) ? '' : 's'}`
     : result
       ? result.endedBy === 'wentOut'
         ? `${seatName(result.wentOutPlayer!)} went out${result.concealed ? ' (concealed)' : ''}`
@@ -1325,12 +1384,12 @@ function tableModel(): TableModel {
   const myPlay = v.status === 'playing' && v.turn.player === you && v.turn.phase === 'play';
   const hidden = stagedIds();
   const result = v.handResult;
-  const order = [mySide, 1 - mySide] as const;
+  const order = sidesInOrder(v);
   let overlay: TableModel['overlay'] = null;
   if (overlayOpen && v.status !== 'playing') {
     overlay = {
       title: overlayTitle(v),
-      lines: order.map((s) => `${sideLabel(s)}: ${result ? `this hand ${result.sideScores[s as 0 | 1].total}, ` : ''}total ${v.scores[s as 0 | 1].toLocaleString('en')}`),
+      lines: order.map((s) => `${sideLabel(s)}: ${result ? `this hand ${result.sideScores[s]!.total}, ` : ''}total ${v.scores[s]!.toLocaleString('en')}`),
       button: v.status === 'handOver' ? 'nextHand' : v.status === 'gameOver' ? 'rematch' : null,
     };
   }
@@ -1345,9 +1404,9 @@ function tableModel(): TableModel {
     staged,
     target,
     canAddToMelds: myPlay,
-    canSkipDiscard: myPlay && v.myHand.length === 1 && !v.sides[mySide as 0 | 1].melds.some(isCanasta),
+    canSkipDiscard: myPlay && v.myHand.length === 1 && !v.sides[mySide]!.melds.some(isCanasta),
     canLookThrough: info.settings.mode === 'async',
-    scoreLine: (isLocal ? '' : `Table ${info.code}   ·   `) + order.map((s) => `${sideLabel(s)} ${v.scores[s as 0 | 1].toLocaleString('en')}`).join('   ·   '),
+    scoreLine: (isLocal ? '' : `Table ${info.code}   ·   `) + order.map((s) => `${sideLabel(s)} ${v.scores[s]!.toLocaleString('en')}`).join('   ·   '),
     hint: hintText(),
     toast: toastText,
     connection: status !== 'open' && !isLocal ? (status === 'connecting' ? 'Connecting…' : 'Reconnecting…') : null,
@@ -1388,7 +1447,7 @@ function render(): void {
     children.push(renderGame());
     children.push(renderOverlay());
   }
-  if (toastText) children.push(h('div', { class: 'toast', role: 'status' }, toastText));
+  if (toastText) children.push(h('div', { class: `toast${in3d && table3d ? ' on-table' : ''}`, role: 'status' }, toastText));
   if (updateReady && !in3d) children.push(h('p', { class: 'update-note', role: 'status' }, 'A new version of Canasta is ready. It starts when you go back to the start page.'));
   appEl.replaceChildren(...children.filter((c): c is HTMLElement => c !== null));
 }

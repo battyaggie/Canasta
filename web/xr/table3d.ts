@@ -3,7 +3,7 @@
 // snapshot whenever something changes, and gets the player's taps back through TableActions, so every move
 // goes through the same checks as on a phone.
 import * as THREE from 'three';
-import { ALL_CARDS, isCanasta, isNaturalCanasta, isWild, sideOf, type MeldPlay, type PlayerView } from '../../engine/src/index.js';
+import { ALL_CARDS, isCanasta, isNaturalCanasta, isPartnership, isWild, sideCount, sideOf, type Meld, type MeldPlay, type PlayerView } from '../../engine/src/index.js';
 import { Person, type Look } from './people.js';
 import type { Figure } from '../../shared/protocol.js';
 import { handGroup } from '../cardview.js';
@@ -38,7 +38,8 @@ export interface TableModel {
 
 export interface TableActions {
   tapCard(id: number): void;
-  tapMeld(rank: MeldPlay['rank']): void;
+  /** False when the picked cards do not fit this meld. */
+  tapMeld(rank: MeldPlay['rank']): boolean;
   tapStock(): void;
   tapPile(): void;
   tapCloth(): void;
@@ -71,9 +72,26 @@ const TABLE_D = 1.25;
 const TABLE_Z = -0.05 - TABLE_D / 2;
 /** Cards lying on the table are drawn larger than real cards (like jumbo cards) so they are easy to read in a headset. */
 const BIG = 1.6;
+/** Players across the table sit back far enough that their hands do not hide their melds. */
+const FAR_SEAT_Z = TABLE_Z - TABLE_D / 2 - 0.24;
 const STOCK_X = -0.12;
 const PILE_X = 0.12;
-const MELD_GAP = 0.135;
+/** Width of one meld in a row, in card units (before the zone's scale). */
+const MELD_GAP = CARD_W * 1.2;
+/** How far each further card of a meld is moved down, in card units: the corner index stays visible. */
+const MELD_STEP = 0.0195;
+
+/** Where one side's melds lie: a row centred on x. The cards lean towards the player, like on a card rack. */
+interface MeldZone {
+  x: number;
+  width: number;
+  /** Far edge (mine, which grows towards me) or near edge (the others, which grow away from me). */
+  farZ?: number;
+  nearZ?: number;
+  tilt: number;
+  scale: number;
+  caption?: string;
+}
 /** How long a card takes to glide to a new place, in seconds. */
 const GLIDE_S = 0.35;
 const LIFT = 0.0006; // keeps stacked flat cards from flickering into each other
@@ -174,6 +192,7 @@ export class Table3D {
   private pending: { source: THREE.Group; card: number; t: number; from: THREE.Vector3 } | null = null;
   /** Cards being carried by hand (or mouse), to be put down on the table. */
   private carry: { ids: number[]; source: THREE.Group | 'mouse'; by: 'select' | 'squeeze' | 'mouse'; group: THREE.Group } | null = null;
+  private turnFlash: { panel: THREE.Mesh; t0: number } | null = null;
   private clock = new THREE.Clock();
   /** Cards on their way to a new place. */
   private glides: { obj: THREE.Object3D; fromPos: THREE.Vector3; fromQuat: THREE.Quaternion; toPos: THREE.Vector3; toQuat: THREE.Quaternion; t0: number }[] = [];
@@ -266,6 +285,38 @@ export class Table3D {
     this.animateAvatarsFromChanges();
     if (model.toast && model.toast !== this.lastToast) this.buzz();
     this.lastToast = model.toast;
+  }
+
+  /** In the headset: a big "Your turn!" in front of the player that flashes and fades, with a buzz in the controllers. */
+  flashTurn(): void {
+    this.endFlash();
+    if (!this.session) return; // on a normal screen the page shows it
+    const panel = textPanel('Your turn!', { width: 0.62, height: 0.16, size: 0.1, bold: true, bg: '#e0b22e', fg: '#111', border: '#ffffff' });
+    panel.position.set(0, 1.0, -0.9); // below the message panel, above the cards
+    panel.renderOrder = 20;
+    (panel.material as THREE.MeshBasicMaterial).depthTest = false;
+    this.tableRoot.add(panel);
+    this.named.set('yourTurn', panel);
+    this.turnFlash = { panel, t0: this.clock.getElapsedTime() };
+    this.buzz(0.8);
+  }
+
+  private endFlash(): void {
+    if (!this.turnFlash) return;
+    this.tableRoot.remove(this.turnFlash.panel);
+    disposeObject(this.turnFlash.panel);
+    this.turnFlash = null;
+    this.named.delete('yourTurn');
+  }
+
+  private animateFlash(t: number): void {
+    if (!this.turnFlash) return;
+    const s = t - this.turnFlash.t0;
+    const v = this.model?.view;
+    if (s > 2.6 || !v || v.status !== 'playing' || v.turn.player !== v.you) return this.endFlash();
+    // Two flashes, then it stays for a moment and fades.
+    const opacity = s < 1.2 ? 0.55 + 0.45 * Math.cos((s / 0.6) * Math.PI * 2) : s < 2 ? 1 : 1 - (s - 2) / 0.6;
+    (this.turnFlash.panel.material as THREE.MeshBasicMaterial).opacity = Math.max(0, opacity);
   }
 
   async enterXR(mode: 'immersive-vr' | 'immersive-ar'): Promise<void> {
@@ -446,14 +497,20 @@ export class Table3D {
     this.hits = [cloth];
     this.billboards = [];
     this.named = new Map([['cloth', cloth]]);
+    if (this.turnFlash) this.named.set('yourTurn', this.turnFlash.panel);
     if (!m) return;
     const v = m.view;
     const mySide = sideOf(v.config, v.you);
     const myPlay = v.status === 'playing' && v.turn.player === v.you && v.turn.phase === 'play';
 
     this.buildCenter(m);
-    this.buildMelds(m, mySide, TABLE_Z + 0.135, m.canAddToMelds, 'mine');
-    this.buildMelds(m, 1 - mySide, TABLE_Z - TABLE_D / 2 + 0.035, false, 'theirs');
+    const sides = sideCount(v.config);
+    this.buildMelds(m, mySide, { x: 0, width: 1.8, farZ: TABLE_Z + 0.16, tilt: 0.12, scale: 1.65 }, m.canAddToMelds);
+    for (let rel = 1; rel < sides; rel++) {
+      const side = (mySide + rel) % sides;
+      const caption = isPartnership(v.config) ? 'Their melds' : `${m.seatNames[side] ?? `Seat ${side + 1}`}'s melds`;
+      this.buildMelds(m, side, { ...this.meldZone(rel, sides), caption }, false);
+    }
     this.buildAvatars(m);
 
     if (m.coveredFor) {
@@ -465,13 +522,19 @@ export class Table3D {
 
     // Information board, above the far side of the table.
     const lines = [m.scoreLine, m.hint].filter(Boolean).join('\n');
-    const board = textPanel(lines, { width: 1.0, height: 0.24, size: 0.036, align: 'left' });
+    const board = textPanel(lines, {
+      width: 1.0,
+      height: 0.24,
+      size: 0.036,
+      align: 'left',
+      ...(v.status === 'playing' && v.turn.player === v.you ? { bg: 'rgba(224, 178, 46, 0.96)', fg: '#111' } : {}),
+    });
     board.position.set(0, 1.85, TABLE_Z - TABLE_D / 2 - 0.35);
     board.rotation.x = 0.12;
     this.dynamic.add(board);
     const note = m.toast ?? m.connection;
     if (note) {
-      const toast = textPanel(note, { width: 0.7, height: 0.1, size: 0.024, bg: m.toast ? 'rgba(140, 30, 30, 0.95)' : 'rgba(60, 60, 60, 0.95)' });
+      const toast = textPanel(note, { width: 0.72, height: 0.11, size: 0.024, bg: m.toast ? 'rgba(140, 30, 30, 0.95)' : 'rgba(60, 60, 60, 0.95)' });
       toast.position.set(0, 1.22, -0.75);
       toast.rotation.x = -0.15;
       toast.renderOrder = 10;
@@ -573,7 +636,9 @@ export class Table3D {
       empty.position.set(PILE_X, TABLE_Y + LIFT, TABLE_Z);
       this.addHit(empty, { kind: 'pile' }, 'pile');
     } else {
-      const shown = m.canLookThrough ? pile.slice(-20) : pile.slice(-1);
+      // With a player's melds on the right of the pile there is less room to spread it.
+      const narrow = sideCount(v.config) === 4;
+      const shown = m.canLookThrough ? pile.slice(narrow ? -7 : -20) : pile.slice(-1);
       shown.forEach((id, i) => {
         const c = this.flatCard(id, PILE_X + i * 0.026, TABLE_Z, i);
         // A frozen pile is marked, as at a real table, by a wild card turned sideways.
@@ -592,34 +657,76 @@ export class Table3D {
     this.dynamic.add(l);
   }
 
-  private buildMelds(m: TableModel, side: number, farZ: number, clickable: boolean, who: 'mine' | 'theirs'): void {
-    const st = m.view.sides[side as 0 | 1];
-    st.melds.forEach((meld, i) => {
-      // Melds sit in a row centred in front of their owner, so the first ones are right in front of you.
-      const x = (i - (st.melds.length - 1) / 2) * MELD_GAP - 0.04;
-      const canasta = isCanasta(meld);
-      const step = canasta ? 0.01 : 0.029;
-      const ids = [...meld.cardIds].sort((a, b) => Number(isWild(ALL_CARDS[a]!)) - Number(isWild(ALL_CARDS[b]!)));
-      const length = CARD_H * BIG + step * (ids.length - 1);
-      const color = canasta ? (isNaturalCanasta(meld) ? 0xc62828 : 0x222222) : 0x0b4a2f;
-      const chosen = clickable && m.target === meld.rank;
-      const base = new THREE.Mesh(
-        new THREE.PlaneGeometry(CARD_W * BIG + 0.014, length + 0.014),
-        new THREE.MeshBasicMaterial({ color: chosen ? 0xffd54a : color }),
-      );
-      base.rotation.x = -Math.PI / 2;
-      base.position.set(x, TABLE_Y + LIFT * 0.5, farZ + length / 2);
-      const hit: Hit | null = clickable && meld.rank !== '3' ? { kind: 'meld', rank: meld.rank } : null;
-      if (hit) this.addHit(base, hit, `meld:${who}:${meld.rank}`);
-      else this.dynamic.add(base);
-      ids.forEach((id, j) => {
-        const c = this.flatCard(id, x, farZ + (CARD_H * BIG) / 2 + j * step, j + 1);
-        if (hit) this.addHit(c, hit);
-        else this.dynamic.add(c);
-      });
-      this.label(`${meld.rank === '3' ? 'Black 3s' : meld.rank} ×${meld.cardIds.length}`, x, farZ - 0.03, 0.125);
+  /** The other sides' melds lie in front of their owner. */
+  private meldZone(rel: number, sides: number): MeldZone {
+    const far = { nearZ: TABLE_Z - 0.26, tilt: 0.75, scale: 2 };
+    if (sides === 2) return { x: 0, width: 1.8, ...far };
+    if (sides === 3) return { x: rel === 1 ? -0.47 : 0.47, width: 0.88, ...far };
+    if (rel === 2) return { x: 0, width: 1.1, ...far };
+    return { x: rel === 1 ? -0.62 : 0.62, width: 0.6, nearZ: TABLE_Z + 0.06, tilt: 0.6, scale: 1.75 };
+  }
+
+  private buildMelds(m: TableModel, side: number, zone: MeldZone, clickable: boolean): void {
+    const st = m.view.sides[side]!;
+    const count = st.melds.length + (st.redThrees.length ? 1 : 0);
+    if (!count) return;
+    const scale = Math.min(zone.scale, zone.width / (count * MELD_GAP));
+    const at = (i: number) => zone.x + (i - (count - 1) / 2) * MELD_GAP * scale;
+    st.melds.forEach((meld, i) => this.buildMeld(m, meld, at(i), zone, scale, clickable));
+    if (st.redThrees.length) this.buildMeld(m, { rank: '3', cardIds: st.redThrees }, at(count - 1), zone, scale, false, 'Red 3');
+    if (zone.caption) {
+      const l = textPanel(zone.caption, { width: 0.34, height: 0.04, size: 0.026 });
+      l.position.set(zone.x, TABLE_Y + 0.016, zone.nearZ! + 0.03);
+      l.rotation.x = -0.9;
+      this.dynamic.add(l);
+    }
+  }
+
+  /** One meld: its cards in a column on a bright backing, leaning towards me, with a large sign above it. */
+  private buildMeld(m: TableModel, meld: Meld, x: number, zone: MeldZone, scale: number, clickable: boolean, name?: string): void {
+    const canasta = isCanasta(meld);
+    const natural = canasta && isNaturalCanasta(meld);
+    const n = meld.cardIds.length;
+    const step = canasta ? 0.006 : Math.min(MELD_STEP, 0.078 / Math.max(1, n - 1)); // long melds close up a little
+    const length = CARD_H + step * (n - 1);
+    const g = new THREE.Group();
+    g.scale.setScalar(scale);
+    g.rotation.x = -Math.PI / 2 + zone.tilt;
+    const nearZ = zone.nearZ ?? zone.farZ! + length * scale * Math.cos(zone.tilt);
+    g.position.set(x, TABLE_Y + 0.003, nearZ);
+    this.dynamic.add(g);
+
+    const chosen = clickable && m.target === meld.rank;
+    const color = chosen ? 0xffd54a : canasta ? (natural ? 0xd32f2f : 0x222222) : 0xf3e6bd;
+    const edge = chosen ? 0.012 : 0.007;
+    const base = new THREE.Mesh(new THREE.PlaneGeometry(CARD_W + edge, length + edge), new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide }));
+    base.position.y = length / 2;
+    const hit: Hit | null = clickable && meld.rank !== '3' ? { kind: 'meld', rank: meld.rank } : null;
+    if (hit) this.addHit(base, hit, `meld:mine:${meld.rank}`, g);
+    else g.add(base);
+    const ids = [...meld.cardIds].sort((a, b) => Number(isWild(ALL_CARDS[a]!)) - Number(isWild(ALL_CARDS[b]!)));
+    ids.forEach((id, j) => {
+      const c = this.card(id);
+      c.position.set(0, length - CARD_H / 2 - j * step, LIFT * (j + 1));
+      if (hit) this.addHit(c, hit, undefined, g);
+      else g.add(c);
     });
-    st.redThrees.forEach((id, j) => this.dynamic.add(this.flatCard(id, 0.88, farZ + (CARD_H * BIG) / 2 + j * 0.029, j)));
+    const title = `${name ?? (meld.rank === '3' ? 'Black 3' : meld.rank)} ×${n}`;
+    const signH = canasta ? 0.042 : 0.025;
+    const sign = textPanel(canasta ? `${title}\ncanasta` : title, {
+      width: (CARD_W + 0.007) * scale,
+      height: signH * scale,
+      size: (title.length > 6 || canasta ? 0.0125 : 0.018) * scale,
+      bold: true,
+      bg: canasta ? (natural ? '#d32f2f' : '#222') : '#f3e6bd',
+      fg: canasta ? '#fff' : '#111',
+    });
+    sign.scale.setScalar(1 / scale); // drawn at its real size, so the letters stay sharp
+    // The others' signs are turned a little further towards me than their cards. Mine lie flat, so they never hide the stock or the pile.
+    const lean = zone.nearZ === undefined ? 0 : 0.4;
+    sign.rotation.x = lean;
+    sign.position.set(0, length + 0.006 + (signH / 2) * Math.cos(lean), 0.002 + (signH / 2) * Math.sin(lean));
+    g.add(sign);
   }
 
   private buildHand(m: TableModel): void {
@@ -675,14 +782,15 @@ export class Table3D {
         this.dynamic.add(c);
       });
     });
-    if (m.staged.length) this.label('Ready to lay down', -0.25 + ((m.staged.length - 1) * 0.085) / 2, -0.24, 0.16);
+    if (m.staged.length) this.label('Ready to lay down', -0.25 + ((m.staged.length - 1) * 0.085) / 2, -0.24, 0.25);
   }
 
   // ---------------------------------------------------------------- avatars
 
   /** Where each other seat sits, relative to me (seat order runs clockwise, so the next player is on my left). */
   private seatPose(rel: number, players: number): { x: number; z: number; ry: number } {
-    if (players === 2 || rel === 2) return { x: 0, z: TABLE_Z - TABLE_D / 2 - 0.12, ry: 0 };
+    if (players === 3) return { x: rel === 1 ? -0.5 : 0.5, z: FAR_SEAT_Z, ry: rel === 1 ? 0.3 : -0.3 };
+    if (players === 2 || rel === 2) return { x: 0, z: FAR_SEAT_Z, ry: 0 };
     if (rel === 1) return { x: -TABLE_W / 2 - 0.3, z: TABLE_Z, ry: Math.PI / 2 };
     return { x: TABLE_W / 2 + 0.3, z: TABLE_Z, ry: -Math.PI / 2 };
   }
@@ -1066,8 +1174,7 @@ export class Table3D {
     if (!target) return; // back into the hand
     if (target.kind === 'pile') this.actions.tapPile();
     else if (target.kind === 'meld') {
-      this.actions.tapMeld(target.rank);
-      this.actions.layDown();
+      if (this.actions.tapMeld(target.rank)) this.actions.layDown();
     } else this.actions.layDown();
     this.buzz(0.4);
   }
@@ -1115,7 +1222,8 @@ export class Table3D {
       case 'card':
         return this.actions.tapCard(hit.id);
       case 'meld':
-        return this.actions.tapMeld(hit.rank);
+        this.actions.tapMeld(hit.rank);
+        return;
       case 'stock':
         return this.actions.tapStock();
       case 'pile':
@@ -1287,6 +1395,7 @@ export class Table3D {
     this.moveGlides(t);
     this.updateCarry();
     this.animateAvatars(t);
+    this.animateFlash(t);
     const eye = (this.renderer.xr.isPresenting ? this.renderer.xr.getCamera() : this.camera).getWorldPosition(new THREE.Vector3());
     for (const b of this.billboards) {
       // Turn about the vertical only, so the sign stays upright.

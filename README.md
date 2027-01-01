@@ -1,6 +1,6 @@
 # Canasta online
 
-Canasta for **2 or 4 players**, playable **live** (everyone online at once) or **turn by turn**
+Canasta for **2 to 4 players** (3 or 4 each for themselves, or 4 in two partnerships), playable **live** (everyone online at once) or **turn by turn**
 (each player comes back whenever it is their turn), or on **one shared device** (pass & play).
 
 - **Rules engine** (`engine/`): plain TypeScript, no dependencies. See `engine/RULES.md` for every rule decision.
@@ -24,7 +24,7 @@ Online tables need the Cloudflare server (next section); pass & play does not.
 ## Play against the computer
 
 On the home screen, *Play against the computer* starts a game on this device with no internet needed:
-**You against the computer** (2 players) or **You and a partner against two** (4 players, your computer partner sits opposite).
+**You against the computer** (2 players), **3 players** or **4 players, each alone**, or **You and a partner against two** (4 players, your computer partner sits opposite).
 Choose *Normal* or *Easy*. The computer players follow the same house rules, see only what a player in their seat would see,
 and pause about a second before each move so you can follow along. How they decide is in `engine/src/bot.ts`.
 
@@ -106,7 +106,7 @@ public STUN servers only.
 ## Checks
 
 ```
-npm test            # 87 tests: rules engine, computer players, game room, Durable Object and Worker
+npm test            # 105 tests: rules engine, computer players, game room, Durable Object and Worker
 npm run typecheck
 ```
 
@@ -121,6 +121,7 @@ npx tsx web/e2e/phone.e2e.ts      # four emulated phones, touch only
 npx tsx web/e2e/offline.e2e.ts    # network switched off
 npx tsx web/e2e/table3d.e2e.ts    # the 3D table with a mouse, 2 and 4 players
 npm i -D iwer && npx tsx web/e2e/table3d-xr.e2e.ts   # the 3D table in an emulated Quest 3 (controller and hands)
+npx tsx web/e2e/melds.e2e.ts      # several melds in one go, "Your turn!", 3 and 4 players each alone (also in an emulated headset if `iwer` is installed)
 npx tsx web/e2e/vscomputer.e2e.ts # you against computer players, 2 and 4 players
 npx tsx web/e2e/voice.e2e.ts      # voice chat between 2 and 4 browsers with fake microphones
 ```

@@ -3,6 +3,7 @@ import {
   type Action,
   type GameState,
   type Meld,
+  type PlayerCount,
   type Rank,
   type Suit,
   applyAction,
@@ -10,6 +11,7 @@ import {
   defaultConfig,
   isWild,
   newGame,
+  sideOf,
 } from '../src/index.js';
 
 /** Id of a specific card, e.g. c('7', 'H') or c('7', 'H', 1) for the second deck. */
@@ -28,13 +30,15 @@ function meldFromIds(group: number[]): Meld {
  * 108 cards are always accounted for.
  */
 export function scenario(opts: {
-  players?: 2 | 4;
+  players?: PlayerCount;
+  /** 4 players, each for themselves. */
+  individual?: boolean;
   hands: number[][];
   pile?: number[];
   pileFrozen?: boolean;
-  melds?: [number[][], number[][]]; // [side0 melds, side1 melds], each meld a list of card ids
-  redThrees?: [number[], number[]];
-  scores?: [number, number];
+  melds?: number[][][]; // [side0 melds, side1 melds, ...], each meld a list of card ids
+  redThrees?: number[][];
+  scores?: number[];
   /** Cards to put on top of the stock; the LAST id in this list is drawn first. */
   stockEnd?: number[];
   /** Leave the stock empty (everything unused is discarded from play, so conservation does not hold). */
@@ -44,7 +48,7 @@ export function scenario(opts: {
   configOverrides?: Parameters<typeof defaultConfig>[1];
 }): GameState {
   const players = opts.players ?? 2;
-  const base = newGame(defaultConfig(players, opts.configOverrides), 1);
+  const base = newGame(defaultConfig(players, { ...(opts.individual ? { individual: true } : {}), ...opts.configOverrides }), 1);
   const used = new Set<number>();
   const take = (ids: number[]): number[] => {
     for (const id of ids) {
@@ -61,10 +65,7 @@ export function scenario(opts: {
       take(g);
       return meldFromIds(g);
     });
-  const sides: GameState['sides'] = [
-    { melds: meldList(opts.melds?.[0]), redThrees: take([...(opts.redThrees?.[0] ?? [])]) },
-    { melds: meldList(opts.melds?.[1]), redThrees: take([...(opts.redThrees?.[1] ?? [])]) },
-  ];
+  const sides: GameState['sides'] = base.sides.map((_, i) => ({ melds: meldList(opts.melds?.[i]), redThrees: take([...(opts.redThrees?.[i] ?? [])]) }));
 
   let stock: number[] = [];
   for (let id = 0; id < 108; id++) if (!used.has(id)) stock.push(id);
@@ -83,13 +84,13 @@ export function scenario(opts: {
     pileFrozen: opts.pileFrozen ?? false,
     sides,
     stock,
-    scores: opts.scores ?? [0, 0],
-    scoresAtHandStart: opts.scores ?? [0, 0],
+    scores: opts.scores ?? base.scores,
+    scoresAtHandStart: opts.scores ?? base.scores,
     turn: {
       player,
       phase: opts.phase ?? 'draw',
       tookPile: false,
-      sideHadMeldsAtStart: sides[players === 2 ? player : player % 2]!.melds.length > 0,
+      sideHadMeldsAtStart: sides[sideOf(base.config, player)]!.melds.length > 0,
     },
     status: 'playing',
     handResult: null,
